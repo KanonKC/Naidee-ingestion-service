@@ -1,8 +1,8 @@
 # Ingestion Service
 
-One Go service, one process, one container. It pulls posts from whitelisted Instagram Business/Creator accounts, and turns the raw posts it collects into structured event data — ingest and process are two jobs inside the same service, not two separate services. Neither is more important than the other; think of them as two widgets living in the same app, the way TRAILBLAZER-backend groups unrelated features under one roof.
+One Go service, one process, one container. It pulls posts from whitelisted Instagram Business/Creator accounts, and turns the raw posts it collects into structured event data — ingest, filter and process are three jobs inside the same service, not three separate services. None is more important than the others; think of them as three widgets living in the same app, the way TRAILBLAZER-backend groups unrelated features under one roof.
 
-**Write-side only.** There is no public read API. It exposes `/health` for container health checks and three admin-only routes for manually triggering or inspecting a run.
+**Write-side only.** There is no public read API. It exposes `/health` for container health checks and six admin-only routes for manually triggering or inspecting a run.
 
 ## Responsibility
 
@@ -13,16 +13,25 @@ One Go service, one process, one container. It pulls posts from whitelisted Inst
 3. Upsert the results into `ig_raw_posts`, idempotently
 4. Record the outcome in `ingestion_runs`
 
+**Filter** — deciding which raw posts are worth extracting at all:
+
+1. Find `ig_raw_posts` where `is_event IS NULL`
+2. Submit them as one Claude batch against a deliberately tiny prompt that answers one boolean
+3. Write the verdict to `ig_raw_posts.is_event`
+4. Record the outcome in `filter_runs`
+
+This exists to keep the expensive prompt off posts that were never events. Without it every ad, review and thank-you post pays for the full extraction schema just to come back `is_event=false` and be discarded. A post whose request failed keeps `is_event = NULL` and is retried next run; captionless posts are settled as `false` in SQL, since there is nothing for a model to read.
+
 **Processing** — turning raw posts into ready-to-use records:
 
-1. Find `ig_raw_posts` where `processed_at IS NULL`
+1. Find `ig_raw_posts` where `is_event = true AND processed_at IS NULL`
 2. Submit them as one Claude batch (1 post = 1 request) to classify and extract
 3. Resolve the extracted venue, geocoding it the first time it is seen
 4. Upsert `events`, `venues`
 5. Stamp `ig_raw_posts.processed_at`
 6. Record the outcome in `processing_runs`
 
-**Processing does not know Instagram exists.** Its entire view of the world is "there are rows in `ig_raw_posts` with `processed_at IS NULL`". If a future Eventpop or Zipevent ingester lands rows in the same shape, processing picks them up with no code change at all — that's why the two stay decoupled through the `ig_raw_posts` table even while living in the same process.
+**Neither filter nor processing knows Instagram exists.** Their entire view of the world is "there are rows in `ig_raw_posts` waiting on me". If a future Eventpop or Zipevent ingester lands rows in the same shape, processing picks them up with no code change at all — that's why the two stay decoupled through the `ig_raw_posts` table even while living in the same process.
 
 ## Schema ownership
 
@@ -43,22 +52,25 @@ internal/errors/errors.go              TError hierarchy
 internal/libs/                         singletons: postgres pool, slog handler
 internal/providers/instagram/          Business Discovery client + error classification
 internal/providers/googlechat/         fatal-error alerting webhook
-internal/providers/claude/             Message Batches client, prompt, response decoding
+internal/providers/claude/             Message Batches clients: the extraction one and the filter gate, prompts, response decoding
 internal/providers/geocode/            Nominatim client with the mandatory rate limit
 internal/repositories/igsource/        ig_sources queries
-internal/repositories/igrawpost/       ig_raw_posts — Upsert (ingestion) + ListUnprocessed/MarkProcessed (processing), same table
+internal/repositories/igrawpost/       ig_raw_posts — Upsert (ingestion) + ListUnfiltered/SetIsEvent (filter) + ListUnprocessed/MarkProcessed (processing), same table
 internal/repositories/ingestionrun/    ingestion_runs audit log
 internal/repositories/event/           events upsert
 internal/repositories/venue/           venues lookup and insert
+internal/repositories/filterrun/       filter_runs audit log
 internal/repositories/processingrun/   processing_runs audit log
 internal/services/ingestion/           the ingestion orchestrator: worker pool, retries, counters
+internal/services/filter/              the filter orchestrator: batch, poll, write is_event
 internal/services/processing/          the processing orchestrator: batch, poll, apply, venues
 internal/services/system/              health check
 internal/controllers/middleware.go     AuthenticateAdmin — one x-api-key check for every admin route
 internal/controllers/system/           GET /health
-internal/controllers/ingestion/        POST /api/v1/admin/ingestion/trigger
+internal/controllers/ingestion/        POST /api/v1/admin/ingestion/trigger, GET /api/v1/admin/ingestion/runs/{id}
+internal/controllers/filter/           POST /api/v1/admin/filter/trigger, GET /api/v1/admin/filter/runs/{id}
 internal/controllers/processing/       POST /api/v1/admin/processing/trigger, GET /api/v1/admin/processing/runs/{id}
-internal/cron/cron.go                  IngestionCron + ProcessingCron — two independent schedules, one process (Asia/Bangkok)
+internal/cron/cron.go                  IngestionCron + FilterCron + ProcessingCron — three independent schedules, one process (Asia/Bangkok)
 internal/routes/routes.go              Build() — dependency wiring for the whole service, mirrors routes.ts
 ```
 
@@ -93,14 +105,19 @@ Everything comes from one environment and is validated at startup — a missing 
 | `LLM_MODEL` | `claude-haiku-4-5` | |
 | `LLM_MAX_TOKENS` | `500` | caps each extraction |
 | `LLM_POST_LIMIT` | `5000` | posts submitted per processing run |
-| `BATCH_POLL_INTERVAL` | `30s` | |
-| `BATCH_POLL_TIMEOUT` | `2h` | |
+| `FILTER_LLM_MODEL` | `claude-haiku-4-5` | the gate model; independent of `LLM_MODEL` |
+| `FILTER_LLM_MAX_TOKENS` | `50` | caps each verdict — the answer is one boolean |
+| `FILTER_POST_LIMIT` | `20000` | posts submitted per filter run; higher than `LLM_POST_LIMIT` because the gate is the cheap pass |
+| `BATCH_POLL_INTERVAL` | `30s` | shared by the filter and processing batches |
+| `BATCH_POLL_TIMEOUT` | `2h` | shared by the filter and processing batches |
 | `GEOCODE_BASE_URL` | `https://nominatim.openstreetmap.org` | |
 | `GEOCODE_USER_AGENT` | | required; Nominatim blocks unidentified clients |
 | `GEOCODE_MIN_INTERVAL` | `1s` | |
+| `FILTER_CRON_SCHEDULE` | `*/20 * * * *` | filter cron, every 20 minutes — the gate everything else queues behind |
+| `FILTER_RUN_ON_STARTUP` | `false` | trigger filter immediately on boot |
 | `PROCESSING_CRON_SCHEDULE` | `*/30 * * * *` | processing cron, every 30 minutes — independent of `CRON_SCHEDULE` |
 | `PROCESSING_RUN_ON_STARTUP` | `false` | trigger processing immediately on boot |
-| `ADMIN_API_KEY` | | optional; empty disables all three admin routes. Min 32 chars |
+| `ADMIN_API_KEY` | | optional; empty disables every admin route. Min 32 chars |
 
 ## HTTP endpoints
 
@@ -125,6 +142,8 @@ curl -X POST http://localhost:8082/api/v1/admin/ingestion/trigger -H "x-api-key:
 ```json
 { "status": "accepted", "message": "Ingestion run started. Watch the ingestion_runs table or the logs for the outcome." }
 ```
+
+`?post_limit=N` overrides `IG_MEDIA_LIMIT` (default 25) for just this run — how many recent posts to pull per account. Omit it (or pass 0) to use the configured default; a non-positive or non-numeric value is a `400`.
 
 Add `?wait=true` to block until the run finishes and get the counters back. This is what makes the idempotency check easy to verify — run it twice, and `posts_new` must be `0` the second time:
 
@@ -156,6 +175,48 @@ A finished run whose `status` is `failed` still comes back as `200`: the request
 
 Synchronous runs are capped at 15 minutes. Both modes are cancelled on shutdown, and shutdown waits for an in-flight manual run so its `ingestion_runs` row does not stay stuck on `running`.
 
+### `GET /api/v1/admin/ingestion/runs/{id}`
+
+Run status and counters, read straight from `ingestion_runs`.
+
+```bash
+curl "http://localhost:8082/api/v1/admin/ingestion/runs/42" -H "x-api-key: $ADMIN_API_KEY"
+```
+
+```json
+{
+  "id": 42,
+  "source_kind": "instagram",
+  "status": "partial",
+  "sources_total": 87,
+  "sources_ok": 85,
+  "sources_failed": 2,
+  "posts_new": 31,
+  "posts_updated": 104,
+  "started_at": "2026-09-17T03:00:00Z",
+  "finished_at": "2026-09-17T03:04:12Z",
+  "error": null
+}
+```
+
+### `POST /api/v1/admin/filter/trigger`
+
+Starts a filter run on demand. `202` with a `run_id`, or `409` naming the run already in progress — same `atomic.Bool` compare-and-swap as processing, so at most one filter run is ever in flight.
+
+```bash
+curl -X POST "http://localhost:8082/api/v1/admin/filter/trigger?limit=10" -H "x-api-key: $ADMIN_API_KEY"
+```
+
+`?limit=N` overrides `FILTER_POST_LIMIT` for just this run; it must be between 1 and the Batch API's cap (100,000) or the request is a `400`. Never waits for the batch — poll the route below.
+
+### `GET /api/v1/admin/filter/runs/{id}`
+
+Run status and counters, read straight from `filter_runs`. `events_found` is how many of `posts_succeeded` came back `is_event = true`.
+
+```bash
+curl http://localhost:8082/api/v1/admin/filter/runs/42 -H "x-api-key: $ADMIN_API_KEY"
+```
+
 ### `POST /api/v1/admin/processing/trigger`
 
 Starts a processing run on demand. `202` with a `run_id`, or `409` naming the run already in progress — the cron and the trigger go through the same `atomic.Bool` compare-and-swap, so at most one processing run is ever in flight.
@@ -182,7 +243,7 @@ Run status and counters, read straight from `processing_runs`.
 curl http://localhost:8082/api/v1/admin/processing/runs/42 -H "x-api-key: $ADMIN_API_KEY"
 ```
 
-The processing cron fires every thirty minutes; a batch can be polled for up to two hours. Without the compare-and-swap guard above, overlapping ticks would submit the same posts twice — an overlapping cron tick is silently skipped, an overlapping manual trigger gets a `409`. This is an **in-process** guard and protects a single replica; running more than one needs `pg_try_advisory_lock` instead.
+The filter cron fires every twenty minutes and the processing cron every thirty; either batch can be polled for up to two hours. Without the compare-and-swap guard above, overlapping ticks would submit the same posts twice — an overlapping cron tick is silently skipped, an overlapping manual trigger gets a `409`. This is an **in-process** guard and protects a single replica; running more than one needs `pg_try_advisory_lock` instead.
 
 ## Error handling
 
@@ -298,7 +359,7 @@ Note one deliberate deviation from the spec's SQL: the spec keys `auto_published
 
 ## Reprocessing an edited caption
 
-Captions get edited after posting — a corrected date, an added signup link. Ingestion stores a `caption_hash` alongside each post and clears `processed_at` when it changes, which queues the post for reprocessing. `UNIQUE (raw_post_id)` on `events` makes that an UPDATE of the existing row rather than a duplicate.
+Captions get edited after posting — a corrected date, an added signup link. Ingestion stores a `caption_hash` alongside each post and clears both `processed_at` and `is_event` when it changes, which sends the post back through filter and then processing: an edited caption invalidates the gate's verdict as much as the extraction. `UNIQUE (raw_post_id)` on `events` makes that an UPDATE of the existing row rather than a duplicate.
 
 Whether an edited caption *should* also reset an admin's approve/reject decision is an open question, deliberately left for a later phase.
 
@@ -312,10 +373,12 @@ Whether an edited caption *should* also reset an admin's approve/reject decision
 |---|---|---|
 | System | Health | database reachability |
 | Admin | Trigger Ingestion | triggers an ingestion run (`?wait=true`) |
+| Admin | Trigger Filter | starts a filter run; captures `run_id` into `Filter_Run_Id` |
+| Admin | Get Filter Status | polls the run Trigger Filter just captured |
 | Admin | Trigger Processing | starts a processing run; captures `run_id` into the environment. Has a disabled `limit` query param to try |
 | Admin | Get Processing Status | polls the run Trigger Processing just captured |
 
-Trigger Processing writes `run_id` into `Run_Id` after every response, so **Trigger Processing → Get Processing Status** works back to back with nothing to copy by hand. It captures the id from a `409` too, which is the case you most want to look at: that response names the run already in the way.
+Trigger Processing writes `run_id` into `Run_Id` after every response, so **Trigger Processing → Get Processing Status** works back to back with nothing to copy by hand. Trigger Filter does the same into `Filter_Run_Id`, kept separate so a filter run id is never polled against the processing endpoint. It captures the id from a `409` too, which is the case you most want to look at: that response names the run already in the way.
 
 Requests point at `http://localhost:8082`, hardcoded per-request rather than a `Base_URL` variable, matching this collection's existing convention.
 
@@ -329,7 +392,7 @@ go test -race ./...
 go run ./cmd/ingestion-service
 ```
 
-The service validates its whole configuration at boot — both the ingestion and processing variables — and refuses to start on a problem, rather than dying at the first cron tick. Set `RUN_ON_STARTUP=true` / `PROCESSING_RUN_ON_STARTUP=true` to trigger a run immediately instead of waiting for its schedule.
+The service validates its whole configuration at boot — the ingestion, filter and processing variables alike — and refuses to start on a problem, rather than dying at the first cron tick. Set `RUN_ON_STARTUP=true` / `FILTER_RUN_ON_STARTUP=true` / `PROCESSING_RUN_ON_STARTUP=true` to trigger a run immediately instead of waiting for its schedule.
 
 ## Testing
 

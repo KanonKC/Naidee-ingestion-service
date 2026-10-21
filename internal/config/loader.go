@@ -47,12 +47,15 @@ func parse() (*Configurations, error) {
 			MediaLimit:  envInt("IG_MEDIA_LIMIT", 25),
 		},
 		LLM: LLMConfigurations{
-			APIKey:       os.Getenv("ANTHROPIC_API_KEY"),
-			Model:        envString("LLM_MODEL", "claude-haiku-4-5"),
-			MaxTokens:    int64(envInt("LLM_MAX_TOKENS", 500)),
-			PostLimit:    envInt("LLM_POST_LIMIT", 5000),
-			PollInterval: envDuration("BATCH_POLL_INTERVAL", 30*time.Second),
-			PollTimeout:  envDuration("BATCH_POLL_TIMEOUT", 2*time.Hour),
+			APIKey:          os.Getenv("ANTHROPIC_API_KEY"),
+			Model:           envString("LLM_MODEL", "claude-haiku-4-5"),
+			MaxTokens:       int64(envInt("LLM_MAX_TOKENS", 500)),
+			PostLimit:       envInt("LLM_POST_LIMIT", 5000),
+			FilterModel:     envString("FILTER_LLM_MODEL", "claude-haiku-4-5"),
+			FilterMaxTokens: int64(envInt("FILTER_LLM_MAX_TOKENS", 50)),
+			FilterPostLimit: envInt("FILTER_POST_LIMIT", 20000),
+			PollInterval:    envDuration("BATCH_POLL_INTERVAL", 30*time.Second),
+			PollTimeout:     envDuration("BATCH_POLL_TIMEOUT", 2*time.Hour),
 		},
 		Geocode: GeocodeConfigurations{
 			BaseURL:     envString("GEOCODE_BASE_URL", "https://nominatim.openstreetmap.org"),
@@ -64,6 +67,10 @@ func parse() (*Configurations, error) {
 			Schedule:          envString("CRON_SCHEDULE", "0 */6 * * *"),
 			WorkerConcurrency: envInt("WORKER_CONCURRENCY", 3),
 			RunOnStartup:      envBool("RUN_ON_STARTUP", false),
+		},
+		FilterCron: FilterCronConfigurations{
+			Schedule:     envString("FILTER_CRON_SCHEDULE", "*/20 * * * *"),
+			RunOnStartup: envBool("FILTER_RUN_ON_STARTUP", false),
 		},
 		ProcessingCron: ProcessingCronConfigurations{
 			Schedule:     envString("PROCESSING_CRON_SCHEDULE", "*/30 * * * *"),
@@ -136,6 +143,18 @@ func (c *Configurations) validate() error {
 	if c.LLM.PostLimit > MaxBatchRequests {
 		problems = append(problems, fmt.Sprintf("LLM_POST_LIMIT must be <= %d (Batch API cap)", MaxBatchRequests))
 	}
+	if c.LLM.FilterModel == "" {
+		problems = append(problems, "FILTER_LLM_MODEL is required")
+	}
+	if c.LLM.FilterMaxTokens < 1 {
+		problems = append(problems, "FILTER_LLM_MAX_TOKENS must be >= 1")
+	}
+	if c.LLM.FilterPostLimit < 1 {
+		problems = append(problems, "FILTER_POST_LIMIT must be >= 1")
+	}
+	if c.LLM.FilterPostLimit > MaxBatchRequests {
+		problems = append(problems, fmt.Sprintf("FILTER_POST_LIMIT must be <= %d (Batch API cap)", MaxBatchRequests))
+	}
 	if c.LLM.PollInterval < time.Second {
 		problems = append(problems, "BATCH_POLL_INTERVAL must be >= 1s")
 	}
@@ -152,6 +171,9 @@ func (c *Configurations) validate() error {
 	}
 	if c.Geocode.MinInterval < time.Second && strings.Contains(c.Geocode.BaseURL, "nominatim.openstreetmap.org") {
 		problems = append(problems, "GEOCODE_MIN_INTERVAL must be >= 1s against the public Nominatim instance")
+	}
+	if c.FilterCron.Schedule == "" {
+		problems = append(problems, "FILTER_CRON_SCHEDULE is required")
 	}
 	if c.ProcessingCron.Schedule == "" {
 		problems = append(problems, "PROCESSING_CRON_SCHEDULE is required")

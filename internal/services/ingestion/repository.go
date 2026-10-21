@@ -27,4 +27,5 @@ type IgRawPostRepository interface {
 type IngestionRunRepository interface {
 	Create(ctx context.Context, sourceKind string) (int64, error)
 	Finish(ctx context.Context, request ingestionrun.FinishIngestionRun) error
+	Get(ctx context.Context, id int64) (*ingestionrun.IngestionRun, error)
 }

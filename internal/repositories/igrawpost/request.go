@@ -43,3 +43,12 @@ type UnprocessedPost struct {
 	PostedAt time.Time
 	Caption  string
 }
+
+// UnfilteredPost is one raw post the is_event gate has not judged yet. Same
+// shape as UnprocessedPost but a distinct type: they are two different stages of
+// the pipeline, and a post being in one says nothing about the other.
+type UnfilteredPost struct {
+	ID       int64
+	PostedAt time.Time
+	Caption  string
+}

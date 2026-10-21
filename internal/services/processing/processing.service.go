@@ -22,8 +22,9 @@ import (
 // events and venues.
 //
 // It knows nothing about Instagram. Its whole view of the world is "there are
-// rows in ig_raw_posts with processed_at IS NULL" — so a future Eventpop or
-// Zipevent ingester that lands rows in the same shape works here for free.
+// rows in ig_raw_posts that filter marked is_event = true and nobody has
+// extracted yet" — so a future Eventpop or Zipevent ingester that lands rows in
+// the same shape works here for free.
 type Service struct {
 	cfg               *config.Configurations
 	igRawPostRepo     IgRawPostRepository

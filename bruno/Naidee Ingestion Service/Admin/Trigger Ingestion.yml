@@ -5,13 +5,16 @@ info:
 
 http:
   method: POST
-  url: http://localhost:8082/api/v1/admin/ingestion/trigger?wait=true
+  url: http://localhost:8082/api/v1/admin/ingestion/trigger?wait=true&post_limit=30
   headers:
     - name: x-api-key
       value: "{{Admin_Api_Key}}"
   params:
     - name: wait
       value: "true"
+      type: query
+    - name: post_limit
+      value: "30"
       type: query
   auth: inherit
 
@@ -32,3 +35,4 @@ settings:
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+  forwardAuthorizationHeader: true

@@ -25,8 +25,10 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 // people edit captions after posting — fixing an event date, adding a signup
 // link. Keeping the first version would leave stale data behind.
 //
-// When the caption actually changed, processed_at is cleared so processing
-// reprocesses the post on its next run and updates the existing events row. The
+// When the caption actually changed, processed_at and is_event are both cleared:
+// an edited caption invalidates the gate's verdict as much as the extraction, so
+// the post goes back through filter and then processing, updating the existing
+// events row rather than adding one. The
 // comparison is on caption_hash rather than the caption itself, and it must be
 // a real change: an unchanged caption re-seen on every six-hourly run would
 // otherwise queue an endless stream of pointless extractions.
@@ -50,6 +52,10 @@ func (r *Repository) Upsert(ctx context.Context, request UpsertIgRawPost) (bool,
 		    processed_at  = CASE
 		        WHEN ig_raw_posts.caption_hash IS DISTINCT FROM EXCLUDED.caption_hash THEN NULL
 		        ELSE ig_raw_posts.processed_at
+		    END,
+		    is_event      = CASE
+		        WHEN ig_raw_posts.caption_hash IS DISTINCT FROM EXCLUDED.caption_hash THEN NULL
+		        ELSE ig_raw_posts.is_event
 		    END,
 		    last_seen_at  = now()
 		RETURNING (xmax = 0) AS inserted`
@@ -78,12 +84,17 @@ func (r *Repository) Upsert(ctx context.Context, request UpsertIgRawPost) (bool,
 	return inserted, nil
 }
 
-// ListUnprocessed returns posts waiting for extraction, oldest first. Called by
-// processing.
+// ListUnprocessed returns posts filter has already confirmed are events and that
+// still owe an extraction, oldest first. Called by processing.
+//
+// is_event = true is what keeps the expensive prompt off posts that are not
+// events at all — filter settled that question on a much cheaper batch. A post
+// filter has not judged yet (is_event IS NULL) is not pending here; it is pending
+// there.
 //
 // Posts with no caption are skipped rather than sent: there is nothing for the
-// model to read, so a request would burn tokens to be told is_event=false.
-// They keep processed_at = NULL, which is honest — they were never processed.
+// model to read. They keep processed_at = NULL, which is honest — they were
+// never processed.
 func (r *Repository) ListUnprocessed(ctx context.Context, limit int) ([]UnprocessedPost, error) {
 	logger := r.logger.SetContext("repository.igRawPost.listUnprocessed", logging.SetContextOptions{Silent: true})
 
@@ -91,6 +102,7 @@ func (r *Repository) ListUnprocessed(ctx context.Context, limit int) ([]Unproces
 		SELECT id, posted_at, caption
 		FROM ig_raw_posts
 		WHERE processed_at IS NULL
+		  AND is_event = true
 		  AND caption IS NOT NULL
 		  AND caption <> ''
 		ORDER BY posted_at
@@ -131,6 +143,86 @@ func (r *Repository) MarkProcessed(ctx context.Context, id int64) error {
 	if _, err := r.db.Exec(ctx, query, id); err != nil {
 		logger.Error(logging.Meta{Message: "Failed to mark post processed", Data: map[string]any{"raw_post_id": id}, Error: err})
 		return fmt.Errorf("mark ig_raw_post processed: %w", err)
+	}
+	return nil
+}
+
+// ListUnfiltered returns posts the gate has not judged yet, oldest first. Called
+// by filter.
+//
+// Captionless posts are excluded for the same reason as in ListUnprocessed —
+// and unlike there, they do not linger as NULL forever: filter settles them with
+// MarkNotEventForCaptionless before every run.
+func (r *Repository) ListUnfiltered(ctx context.Context, limit int) ([]UnfilteredPost, error) {
+	logger := r.logger.SetContext("repository.igRawPost.listUnfiltered", logging.SetContextOptions{Silent: true})
+
+	const query = `
+		SELECT id, posted_at, caption
+		FROM ig_raw_posts
+		WHERE is_event IS NULL
+		  AND caption IS NOT NULL
+		  AND caption <> ''
+		ORDER BY posted_at
+		LIMIT $1`
+
+	rows, err := r.db.Query(ctx, query, limit)
+	if err != nil {
+		logger.Error(logging.Meta{Message: "Failed to list unfiltered posts", Error: err})
+		return nil, fmt.Errorf("list unfiltered ig_raw_posts: %w", err)
+	}
+	defer rows.Close()
+
+	posts := make([]UnfilteredPost, 0)
+	for rows.Next() {
+		var post UnfilteredPost
+		if err := rows.Scan(&post.ID, &post.PostedAt, &post.Caption); err != nil {
+			logger.Error(logging.Meta{Message: "Failed to scan unfiltered post row", Error: err})
+			return nil, fmt.Errorf("scan ig_raw_posts row: %w", err)
+		}
+		posts = append(posts, post)
+	}
+	if err := rows.Err(); err != nil {
+		logger.Error(logging.Meta{Message: "Failed while iterating unfiltered post rows", Error: err})
+		return nil, fmt.Errorf("iterate ig_raw_posts: %w", err)
+	}
+
+	return posts, nil
+}
+
+// MarkNotEventForCaptionless settles every captionless post as not-an-event and
+// reports how many it touched.
+//
+// This is bookkeeping, not judgement: there is no caption to read, so no model
+// could answer anything else. Doing it in SQL keeps those rows from being
+// rescanned on every single filter run for the life of the table.
+func (r *Repository) MarkNotEventForCaptionless(ctx context.Context) (int64, error) {
+	logger := r.logger.SetContext("repository.igRawPost.markNotEventForCaptionless", logging.SetContextOptions{Silent: true})
+
+	const query = `
+		UPDATE ig_raw_posts
+		SET is_event = false
+		WHERE is_event IS NULL
+		  AND (caption IS NULL OR caption = '')`
+
+	tag, err := r.db.Exec(ctx, query)
+	if err != nil {
+		logger.Error(logging.Meta{Message: "Failed to settle captionless posts", Error: err})
+		return 0, fmt.Errorf("mark captionless ig_raw_posts not event: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// SetIsEvent records the gate's verdict for one post. A post whose request
+// failed is never passed here, so its is_event stays NULL and the next filter
+// run picks it up again.
+func (r *Repository) SetIsEvent(ctx context.Context, id int64, isEvent bool) error {
+	logger := r.logger.SetContext("repository.igRawPost.setIsEvent", logging.SetContextOptions{Silent: true})
+
+	const query = `UPDATE ig_raw_posts SET is_event = $2 WHERE id = $1`
+
+	if _, err := r.db.Exec(ctx, query, id, isEvent); err != nil {
+		logger.Error(logging.Meta{Message: "Failed to set is_event", Data: map[string]any{"raw_post_id": id, "is_event": isEvent}, Error: err})
+		return fmt.Errorf("set ig_raw_post is_event: %w", err)
 	}
 	return nil
 }

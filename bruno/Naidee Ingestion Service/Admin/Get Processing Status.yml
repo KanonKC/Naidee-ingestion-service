@@ -1,7 +1,7 @@
 info:
   name: Get Processing Status
   type: http
-  seq: 3
+  seq: 6
 
 http:
   method: GET
@@ -16,3 +16,4 @@ settings:
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+  forwardAuthorizationHeader: true

@@ -49,6 +49,9 @@ func (s *stubRunRepo) Create(ctx context.Context, sourceKind string) (int64, err
 func (s *stubRunRepo) Finish(ctx context.Context, request ingestionrun.FinishIngestionRun) error {
 	return nil
 }
+func (s *stubRunRepo) Get(ctx context.Context, id int64) (*ingestionrun.IngestionRun, error) {
+	return nil, nil
+}
 
 type stubInstagram struct {
 	// block, when non-nil, holds DiscoverMedia until it is closed.

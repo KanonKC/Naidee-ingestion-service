@@ -1,0 +1,1 @@
+go run cmd/ingestion-service/main.go

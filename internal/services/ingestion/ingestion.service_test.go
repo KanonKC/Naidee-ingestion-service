@@ -104,6 +104,10 @@ func (f *fakeIngestionRunRepo) Finish(ctx context.Context, request ingestionrun.
 	return nil
 }
 
+func (f *fakeIngestionRunRepo) Get(ctx context.Context, id int64) (*ingestionrun.IngestionRun, error) {
+	return nil, nil
+}
+
 func (f *fakeIngestionRunRepo) last() ingestionrun.FinishIngestionRun {
 	f.mu.Lock()
 	defer f.mu.Unlock()

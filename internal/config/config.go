@@ -19,6 +19,7 @@ type Configurations struct {
 	Geocode   GeocodeConfigurations
 
 	IngestionCron  IngestionCronConfigurations
+	FilterCron     FilterCronConfigurations
 	ProcessingCron ProcessingCronConfigurations
 
 	Alert AlertConfigurations
@@ -45,7 +46,19 @@ type LLMConfigurations struct {
 	// PostLimit bounds how many raw posts one run submits. Guards against a
 	// first-day backlog too large for a single batch.
 	PostLimit int
+	// FilterModel is the Claude model the is_event gate runs against. Separate
+	// from Model because the gate answers one boolean and the extraction pass
+	// fills a whole schema — there is no reason they must be the same model.
+	FilterModel string
+	// FilterMaxTokens caps each gate answer. `{"is_event": true}` is a handful of
+	// tokens, so this is deliberately tiny.
+	FilterMaxTokens int64
+	// FilterPostLimit bounds how many unfiltered posts one filter run submits.
+	// Larger than PostLimit on purpose: the gate is the cheap pass, and it is the
+	// one that has to chew through the whole backlog.
+	FilterPostLimit int
 	// PollInterval is how often a submitted batch is checked for completion.
+	// Shared by both batches — a batch is a batch.
 	PollInterval time.Duration
 	// PollTimeout gives up on a batch that never ends. The batch keeps running on
 	// Anthropic's side; the posts stay unprocessed and the next run retries them.
@@ -74,6 +87,15 @@ type IngestionCronConfigurations struct {
 // extracting events from raw posts. A separate, faster-ticking schedule from
 // IngestionCron's, so its env vars are PROCESSING_-prefixed to avoid colliding.
 type ProcessingCronConfigurations struct {
+	Schedule     string
+	RunOnStartup bool
+}
+
+// FilterCronConfigurations drives the filter job's schedule — deciding is_event
+// for freshly ingested posts. It ticks faster than processing because it is the
+// gate everything else queues behind, and its batches are cheap. FILTER_-prefixed
+// for the same reason PROCESSING_ is.
+type FilterCronConfigurations struct {
 	Schedule     string
 	RunOnStartup bool
 }

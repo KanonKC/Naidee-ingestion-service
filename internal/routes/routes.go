@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"event/ingestion-service/internal/config"
+	filtercontroller "event/ingestion-service/internal/controllers/filter"
 	ingestioncontroller "event/ingestion-service/internal/controllers/ingestion"
 	processingcontroller "event/ingestion-service/internal/controllers/processing"
 	systemcontroller "event/ingestion-service/internal/controllers/system"
@@ -17,11 +18,13 @@ import (
 	"event/ingestion-service/internal/providers/googlechat"
 	"event/ingestion-service/internal/providers/instagram"
 	"event/ingestion-service/internal/repositories/event"
+	"event/ingestion-service/internal/repositories/filterrun"
 	"event/ingestion-service/internal/repositories/igrawpost"
 	"event/ingestion-service/internal/repositories/igsource"
 	"event/ingestion-service/internal/repositories/ingestionrun"
 	"event/ingestion-service/internal/repositories/processingrun"
 	"event/ingestion-service/internal/repositories/venue"
+	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/processing"
 	systemservice "event/ingestion-service/internal/services/system"
@@ -30,13 +33,15 @@ import (
 )
 
 // App holds everything main needs to start and stop the service — one HTTP
-// server and two independent cron schedules (ingestion, processing) sharing
-// one process.
+// server and three independent cron schedules (ingestion, filter, processing)
+// sharing one process.
 type App struct {
 	Server            *http.Server
 	IngestionCron     *cron.IngestionCron
+	FilterCron        *cron.FilterCron
 	ProcessingCron    *cron.ProcessingCron
 	IngestionService  *ingestion.Service
+	FilterService     *filter.Service
 	ProcessingService *processing.Service
 }
 
@@ -50,6 +55,7 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	instagramProvider := instagram.New(cfg)
 	googleChatProvider := googlechat.New(cfg)
 	claudeProvider := claude.New(cfg)
+	claudeFilterProvider := claude.NewFilter(cfg)
 	geocodeProvider := geocode.New(cfg)
 
 	// Repository Layer
@@ -59,6 +65,7 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	eventRepository := event.NewRepository(db)
 	venueRepository := venue.NewRepository(db)
 	processingRunRepository := processingrun.NewRepository(db)
+	filterRunRepository := filterrun.NewRepository(db)
 
 	// Service Layer
 	systemSvc := systemservice.NewService(db)
@@ -69,6 +76,12 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 		ingestionRunRepository,
 		instagramProvider,
 		googleChatProvider,
+	)
+	filterService := filter.NewService(
+		cfg,
+		igRawPostRepository,
+		filterRunRepository,
+		claudeFilterProvider,
 	)
 	processingService := processing.NewService(
 		cfg,
@@ -83,6 +96,7 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	// Controller Layer
 	systemCtrl := systemcontroller.NewController(systemSvc)
 	ingestionCtrl := ingestioncontroller.NewController(ctx, cfg, ingestionService)
+	filterCtrl := filtercontroller.NewController(ctx, cfg, filterService)
 	processingCtrl := processingcontroller.NewController(ctx, cfg, processingService)
 
 	// Routes — this service is write-side only. /health is for container
@@ -93,10 +107,16 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 
 	if cfg.Admin.APIKey != "" {
 		mux.HandleFunc("POST /api/v1/admin/ingestion/trigger", ingestionCtrl.Trigger)
+		mux.HandleFunc("GET /api/v1/admin/ingestion/runs/{id}", ingestionCtrl.GetRun)
+		mux.HandleFunc("POST /api/v1/admin/filter/trigger", filterCtrl.TriggerRun)
+		mux.HandleFunc("GET /api/v1/admin/filter/runs/{id}", filterCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/processing/trigger", processingCtrl.TriggerRun)
 		mux.HandleFunc("GET /api/v1/admin/processing/runs/{id}", processingCtrl.GetRun)
 		logger.Info(logging.Meta{Message: "Admin routes enabled", Data: map[string]any{"routes": []string{
 			"POST /api/v1/admin/ingestion/trigger",
+			"GET /api/v1/admin/ingestion/runs/{id}",
+			"POST /api/v1/admin/filter/trigger",
+			"GET /api/v1/admin/filter/runs/{id}",
 			"POST /api/v1/admin/processing/trigger",
 			"GET /api/v1/admin/processing/runs/{id}",
 		}}})
@@ -117,8 +137,10 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	return &App{
 		Server:            server,
 		IngestionCron:     cron.New(cfg, ingestionService),
+		FilterCron:        cron.NewFilter(cfg, filterService),
 		ProcessingCron:    cron.NewProcessing(cfg, processingService),
 		IngestionService:  ingestionService,
+		FilterService:     filterService,
 		ProcessingService: processingService,
 	}
 }

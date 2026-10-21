@@ -4,3 +4,7 @@ variables:
     name: Meta_Access_Token
   - secret: true
     name: Admin_Api_Key
+  - name: Run_Id
+    value: "121"
+  - name: Filter_Run_Id
+    value: "39"

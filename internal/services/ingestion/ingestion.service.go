@@ -64,10 +64,28 @@ func (s *Service) VerifyToken(ctx context.Context) error {
 	return nil
 }
 
+// ErrInvalidPostLimit is returned when the caller-supplied post_limit override
+// is not a positive integer.
+var ErrInvalidPostLimit = stderrors.New("post_limit must be a positive integer")
+
 // Run executes a full ingestion pass and blocks until it finishes. It is safe to
 // call concurrently: an overlapping call returns (nil, nil) immediately rather
-// than double-fetching every source.
+// than double-fetching every source. Each source is pulled up to
+// IG_MEDIA_LIMIT posts, the configured default.
 func (s *Service) Run(ctx context.Context) (*RunSummary, error) {
+	return s.RunWithLimit(ctx, 0)
+}
+
+// RunWithLimit is Run, but postLimit overrides IG_MEDIA_LIMIT for this run —
+// how many recent posts to pull per source. Pass 0 to use the configured
+// default; any other value must be positive or ErrInvalidPostLimit is returned
+// before a run row is even opened.
+func (s *Service) RunWithLimit(ctx context.Context, postLimit int) (*RunSummary, error) {
+	limit, err := s.resolvePostLimit(postLimit)
+	if err != nil {
+		return nil, err
+	}
+
 	if !s.running.TryLock() {
 		s.logger.SetContext("service.ingestion.run", logging.SetContextOptions{Silent: true}).
 			Warn(logging.Meta{Message: "ingestion run skipped, previous run still in progress"})
@@ -75,7 +93,7 @@ func (s *Service) Run(ctx context.Context) (*RunSummary, error) {
 	}
 	defer s.running.Unlock()
 
-	return s.run(ctx)
+	return s.run(ctx, limit)
 }
 
 // TriggerAsync starts a run in the background and returns whether it started.
@@ -83,23 +101,51 @@ func (s *Service) Run(ctx context.Context) (*RunSummary, error) {
 // a request should, so the caller gets an acknowledgement and watches
 // ingestion_runs for the outcome.
 //
+// postLimit overrides IG_MEDIA_LIMIT for this run — how many recent posts to
+// pull per source. Pass 0 to use the configured default; any other value must
+// be positive or ErrInvalidPostLimit is returned before a run is started.
+//
 // ctx must outlive the request — pass the application context, not r.Context(),
 // or the run is cancelled the moment the response is written.
-func (s *Service) TriggerAsync(ctx context.Context) bool {
+func (s *Service) TriggerAsync(ctx context.Context, postLimit int) (bool, error) {
+	limit, err := s.resolvePostLimit(postLimit)
+	if err != nil {
+		return false, err
+	}
+
 	if !s.running.TryLock() {
 		s.logger.SetContext("service.ingestion.triggerAsync", logging.SetContextOptions{Silent: true}).
 			Warn(logging.Meta{Message: "ingestion run skipped, previous run still in progress"})
-		return false
+		return false, nil
 	}
 
 	go func() {
 		defer s.running.Unlock()
 		logger := s.logger.SetContext("service.ingestion.triggerAsync", logging.SetContextOptions{Silent: true})
-		if _, err := s.run(ctx); err != nil {
+		if _, err := s.run(ctx, limit); err != nil {
 			logger.Error(logging.Meta{Message: "Manually triggered ingestion run failed", Error: err})
 		}
 	}()
-	return true
+	return true, nil
+}
+
+// resolvePostLimit maps 0 (unset) to IG_MEDIA_LIMIT and validates any
+// caller-supplied override.
+func (s *Service) resolvePostLimit(postLimit int) (int, error) {
+	if postLimit == 0 {
+		return s.cfg.Instagram.MediaLimit, nil
+	}
+	if postLimit < 0 {
+		return 0, ErrInvalidPostLimit
+	}
+	return postLimit, nil
+}
+
+// GetRun serves GET /api/v1/admin/ingestion/runs/{id} straight from
+// ingestion_runs. Everything the caller wants to know is already written
+// there by the normal flow.
+func (s *Service) GetRun(ctx context.Context, id int64) (*ingestionrun.IngestionRun, error) {
+	return s.ingestionRunRepo.Get(ctx, id)
 }
 
 // WaitIdle blocks until no run is in progress, or until ctx expires. Shutdown
@@ -120,7 +166,7 @@ func (s *Service) WaitIdle(ctx context.Context) {
 }
 
 // run is the unlocked body of a run. Every caller must already hold s.running.
-func (s *Service) run(ctx context.Context) (*RunSummary, error) {
+func (s *Service) run(ctx context.Context, postLimit int) (*RunSummary, error) {
 	logger := s.logger.SetContext("service.ingestion.run", logging.SetContextOptions{Silent: true})
 
 	runID, err := s.ingestionRunRepo.Create(ctx, SourceKindInstagram)
@@ -147,7 +193,7 @@ func (s *Service) run(ctx context.Context) (*RunSummary, error) {
 	}
 
 	counters := &runCounters{}
-	fatalErr := s.processSources(ctx, logger, sources, counters)
+	fatalErr := s.processSources(ctx, logger, sources, counters, postLimit)
 
 	status := s.resolveStatus(len(sources), counters, fatalErr)
 	summary := s.finishRun(ctx, logger, runID, status, len(sources), counters, fatalErr)
@@ -176,6 +222,7 @@ func (s *Service) processSources(
 	logger *logging.TLogger,
 	sources []igsource.IgSource,
 	counters *runCounters,
+	postLimit int,
 ) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -207,7 +254,7 @@ func (s *Service) processSources(
 				return
 			}
 
-			if err := s.processSource(runCtx, logger, source, counters); err != nil {
+			if err := s.processSource(runCtx, logger, source, counters, postLimit); err != nil {
 				if instagram.IsFatal(err) {
 					fatalOnce.Do(func() {
 						fatalErr = err
@@ -229,8 +276,9 @@ func (s *Service) processSource(
 	logger *logging.TLogger,
 	source igsource.IgSource,
 	counters *runCounters,
+	postLimit int,
 ) error {
-	result, err := s.discoverWithRetry(ctx, logger, source)
+	result, err := s.discoverWithRetry(ctx, logger, source, postLimit)
 	if err != nil {
 		return s.handleSourceError(ctx, logger, source, err, counters)
 	}
@@ -282,11 +330,12 @@ func (s *Service) discoverWithRetry(
 	ctx context.Context,
 	logger *logging.TLogger,
 	source igsource.IgSource,
+	postLimit int,
 ) (*instagram.DiscoveryResult, error) {
 	var lastErr error
 
 	for attempt := 1; attempt <= maxRetries+1; attempt++ {
-		result, err := s.instagramProvider.DiscoverMedia(ctx, source.Username, s.cfg.Instagram.MediaLimit)
+		result, err := s.instagramProvider.DiscoverMedia(ctx, source.Username, postLimit)
 		if err == nil {
 			return result, nil
 		}

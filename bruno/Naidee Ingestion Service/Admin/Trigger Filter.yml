@@ -1,0 +1,36 @@
+info:
+  name: Trigger Filter
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: http://localhost:8082/api/v1/admin/filter/trigger?limit=150
+  headers:
+    - name: x-api-key
+      value: "{{Admin_Api_Key}}"
+  params:
+    - name: limit
+      value: "150"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // 202 and 409 both carry a run_id - the new run, or the one already in
+        // the way. Kept separate from Run_Id so a filter run is never polled
+        // against the processing endpoint.
+        const data = res.getBody();
+
+        if (data && data.run_id) {
+          bru.setEnvVar("Filter_Run_Id", String(data.run_id));
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true

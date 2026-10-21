@@ -3,7 +3,9 @@ package ingestion
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"event/ingestion-service/internal/config"
@@ -42,6 +44,10 @@ func NewController(baseCtx context.Context, cfg *config.Configurations, ingestio
 // It acknowledges and runs in the background by default. Pass ?wait=true to
 // block until the run finishes and get the counters back, which is what makes
 // the idempotency check ("run twice, posts_new must be 0") easy to verify.
+//
+// ?post_limit=N caps how many recent posts are pulled per page/account,
+// overriding IG_MEDIA_LIMIT (default 25) for just this run. Omit it (or pass
+// 0) to use the configured default.
 func (c *Controller) Trigger(w http.ResponseWriter, r *http.Request) {
 	logger := c.logger.SetContext("controller.ingestion.trigger")
 
@@ -51,14 +57,25 @@ func (c *Controller) Trigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.URL.Query().Get("wait") == "true" {
-		c.triggerAndWait(w, logger)
+	postLimit, err := parsePostLimit(r)
+	if err != nil {
+		respond(w, logger, http.StatusBadRequest, errorResponse{Message: err.Error()})
 		return
 	}
 
-	logger.Info(logging.Meta{Message: "Manual ingestion trigger received", Data: map[string]any{"mode": "async"}})
+	if r.URL.Query().Get("wait") == "true" {
+		c.triggerAndWait(w, logger, postLimit)
+		return
+	}
 
-	if !c.ingestionService.TriggerAsync(c.baseCtx) {
+	logger.Info(logging.Meta{Message: "Manual ingestion trigger received", Data: map[string]any{"mode": "async", "post_limit": postLimit}})
+
+	started, err := c.ingestionService.TriggerAsync(c.baseCtx, postLimit)
+	if stderrors.Is(err, ingestionservice.ErrInvalidPostLimit) {
+		respond(w, logger, http.StatusBadRequest, errorResponse{Message: err.Error()})
+		return
+	}
+	if !started {
 		respond(w, logger, http.StatusConflict, errorResponse{Message: "An ingestion run is already in progress"})
 		return
 	}
@@ -69,8 +86,8 @@ func (c *Controller) Trigger(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogger) {
-	logger.Info(logging.Meta{Message: "Manual ingestion trigger received", Data: map[string]any{"mode": "wait"}})
+func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogger, postLimit int) {
+	logger.Info(logging.Meta{Message: "Manual ingestion trigger received", Data: map[string]any{"mode": "wait", "post_limit": postLimit}})
 
 	// The server's write timeout is sized for the health endpoint, so extend the
 	// deadline for this one response rather than loosening it service-wide.
@@ -81,7 +98,7 @@ func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogg
 	runCtx, cancel := context.WithTimeout(c.baseCtx, manualRunTimeout)
 	defer cancel()
 
-	summary, err := c.ingestionService.Run(runCtx)
+	summary, err := c.ingestionService.RunWithLimit(runCtx, postLimit)
 
 	switch {
 	case summary == nil && err == nil:
@@ -97,6 +114,53 @@ func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogg
 		// finished run whose status says `failed`, and the counters still matter.
 		respond(w, logger, http.StatusOK, summary)
 	}
+}
+
+// GetRun backs GET /api/v1/admin/ingestion/runs/{id}. It reads ingestion_runs
+// directly — the caller polls our table, never Instagram.
+func (c *Controller) GetRun(w http.ResponseWriter, r *http.Request) {
+	logger := c.logger.SetContext("controller.ingestion.getRun", logging.SetContextOptions{Silent: true})
+
+	if !controllers.AuthenticateAdmin(r, c.cfg) {
+		logger.Warn(logging.Meta{Message: "Invalid admin key"})
+		respond(w, logger, http.StatusUnauthorized, errorResponse{Message: "Invalid admin key"})
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		respond(w, logger, http.StatusBadRequest, errorResponse{Message: "run id must be an integer"})
+		return
+	}
+
+	run, err := c.ingestionService.GetRun(r.Context(), id)
+	if err != nil {
+		logger.Error(logging.Meta{Message: "Failed to read ingestion run", Data: map[string]any{"run_id": id}, Error: err})
+		respond(w, logger, http.StatusInternalServerError, errorResponse{Message: "Could not read the ingestion run"})
+		return
+	}
+	if run == nil {
+		respond(w, logger, http.StatusNotFound, errorResponse{Message: "Ingestion run not found"})
+		return
+	}
+
+	respond(w, logger, http.StatusOK, run)
+}
+
+// parsePostLimit reads ?post_limit=N — how many recent posts to pull per
+// source, overriding IG_MEDIA_LIMIT for just this run. A missing or empty
+// value means "use the configured default" (0). A present-but-non-numeric or
+// non-positive value is a 400, not a silent fallback.
+func parsePostLimit(r *http.Request) (int, error) {
+	raw := r.URL.Query().Get("post_limit")
+	if raw == "" {
+		return 0, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 {
+		return 0, stderrors.New("post_limit must be a positive integer")
+	}
+	return limit, nil
 }
 
 func respond(w http.ResponseWriter, logger *logging.TLogger, status int, body any) {

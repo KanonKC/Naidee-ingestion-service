@@ -60,6 +60,10 @@ func main() {
 		logger.Error(logging.Meta{Message: "Failed to start the ingestion scheduler", Error: err})
 		os.Exit(1)
 	}
+	if err := app.FilterCron.Run(ctx); err != nil {
+		logger.Error(logging.Meta{Message: "Failed to start the filter scheduler", Error: err})
+		os.Exit(1)
+	}
 	if err := app.ProcessingCron.Run(ctx); err != nil {
 		logger.Error(logging.Meta{Message: "Failed to start the processing scheduler", Error: err})
 		os.Exit(1)
@@ -80,10 +84,12 @@ func main() {
 	defer cancelShutdown()
 
 	app.IngestionCron.Stop(shutdownCtx)
+	app.FilterCron.Stop(shutdownCtx)
 	app.ProcessingCron.Stop(shutdownCtx)
 	// A manually triggered run is not owned by the cron scheduler, so wait for
 	// each separately — otherwise its run row stays stuck on `running`/`polling`.
 	app.IngestionService.WaitIdle(shutdownCtx)
+	app.FilterService.WaitIdle(shutdownCtx)
 	app.ProcessingService.WaitIdle(shutdownCtx)
 	if err := app.Server.Shutdown(shutdownCtx); err != nil {
 		logger.Error(logging.Meta{Message: "HTTP server shutdown failed", Error: err})
