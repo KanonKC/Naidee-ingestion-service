@@ -57,6 +57,18 @@ func parse() (*Configurations, error) {
 			PollInterval:    envDuration("BATCH_POLL_INTERVAL", 30*time.Second),
 			PollTimeout:     envDuration("BATCH_POLL_TIMEOUT", 2*time.Hour),
 		},
+		Filter: FilterConfigurations{
+			Provider: strings.ToLower(strings.TrimSpace(envString("FILTER_PROVIDER", FilterProviderClaude))),
+			JEV: JEVConfigurations{
+				APIKey:         os.Getenv("TYPESAFE_API_KEY"),
+				BaseURL:        envString("TYPESAFE_BASE_URL", "https://api.typesafe.ai"),
+				Model:          envString("FILTER_JEV_MODEL", "jev-1.16.0"),
+				Threshold:      envFloat("FILTER_JEV_THRESHOLD", 0.5),
+				Concurrency:    envInt("FILTER_JEV_CONCURRENCY", 8),
+				RequestTimeout: envDuration("FILTER_JEV_REQUEST_TIMEOUT", 30*time.Second),
+				MaxRetries:     envInt("FILTER_JEV_MAX_RETRIES", 4),
+			},
+		},
 		Geocode: GeocodeConfigurations{
 			BaseURL:     envString("GEOCODE_BASE_URL", "https://nominatim.openstreetmap.org"),
 			UserAgent:   os.Getenv("GEOCODE_USER_AGENT"),
@@ -155,6 +167,33 @@ func (c *Configurations) validate() error {
 	if c.LLM.FilterPostLimit > MaxBatchRequests {
 		problems = append(problems, fmt.Sprintf("FILTER_POST_LIMIT must be <= %d (Batch API cap)", MaxBatchRequests))
 	}
+	switch c.Filter.Provider {
+	case FilterProviderClaude:
+	case FilterProviderJEV:
+		if c.Filter.JEV.APIKey == "" {
+			problems = append(problems, "TYPESAFE_API_KEY is required when FILTER_PROVIDER=jev")
+		}
+		if c.Filter.JEV.BaseURL == "" {
+			problems = append(problems, "TYPESAFE_BASE_URL is required when FILTER_PROVIDER=jev")
+		}
+		if c.Filter.JEV.Model == "" {
+			problems = append(problems, "FILTER_JEV_MODEL is required when FILTER_PROVIDER=jev")
+		}
+		if c.Filter.JEV.Threshold <= 0 || c.Filter.JEV.Threshold >= 1 {
+			problems = append(problems, "FILTER_JEV_THRESHOLD must be between 0 and 1 (exclusive)")
+		}
+		if c.Filter.JEV.Concurrency < 1 {
+			problems = append(problems, "FILTER_JEV_CONCURRENCY must be >= 1")
+		}
+		if c.Filter.JEV.RequestTimeout < time.Second {
+			problems = append(problems, "FILTER_JEV_REQUEST_TIMEOUT must be >= 1s")
+		}
+		if c.Filter.JEV.MaxRetries < 0 {
+			problems = append(problems, "FILTER_JEV_MAX_RETRIES must be >= 0")
+		}
+	default:
+		problems = append(problems, fmt.Sprintf("FILTER_PROVIDER must be %q or %q, got %q", FilterProviderClaude, FilterProviderJEV, c.Filter.Provider))
+	}
 	if c.LLM.PollInterval < time.Second {
 		problems = append(problems, "BATCH_POLL_INTERVAL must be >= 1s")
 	}
@@ -226,6 +265,18 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	parsed, err := time.ParseDuration(v)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func envFloat(key string, fallback float64) float64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseFloat(v, 64)
 	if err != nil {
 		return fallback
 	}
