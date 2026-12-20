@@ -121,6 +121,14 @@ Everything comes from one environment and is validated at startup — a missing 
 | `FILTER_LLM_MODEL` | `claude-haiku-4-5` | the gate model; independent of `LLM_MODEL` |
 | `FILTER_LLM_MAX_TOKENS` | `50` | caps each verdict — the answer is one boolean |
 | `FILTER_POST_LIMIT` | `20000` | posts submitted per filter run; higher than `LLM_POST_LIMIT` because the gate is the cheap pass |
+| `FILTER_PROVIDER` | `claude` | `claude` (Message Batches) or `jev` (TypeSafe System One). Set back to `claude` to roll back |
+| `TYPESAFE_API_KEY` | | required when `FILTER_PROVIDER=jev`; from the TypeSafe console |
+| `TYPESAFE_BASE_URL` | `https://api.typesafe.ai` | `https://api.us.typesafe.ai` for the US-only endpoint (1.1x price) |
+| `FILTER_JEV_MODEL` | `jev-1.16.0` | pinned version, not `jev-latest` (the alias moves) |
+| `FILTER_JEV_THRESHOLD` | `0.5` | noul probability at or above which a post is an event. Low on purpose: processing re-checks `is_event`, so a false positive costs one extraction while a false negative loses the event |
+| `FILTER_JEV_CONCURRENCY` | `8` | requests in flight; the API has no batch endpoint. Keep under the org's rate limit |
+| `FILTER_JEV_REQUEST_TIMEOUT` | `30s` | per HTTP call |
+| `FILTER_JEV_MAX_RETRIES` | `4` | retries on 429/529/5xx/network errors, exponential backoff; after that the post stays unjudged for the next run |
 | `BATCH_POLL_INTERVAL` | `30s` | shared by the filter and processing batches |
 | `BATCH_POLL_TIMEOUT` | `2h` | shared by the filter and processing batches |
 | `GEOCODE_BASE_URL` | `https://nominatim.openstreetmap.org` | |

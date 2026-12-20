@@ -16,6 +16,7 @@ type Configurations struct {
 
 	Instagram InstagramConfigurations
 	LLM       LLMConfigurations
+	Filter    FilterConfigurations
 	Geocode   GeocodeConfigurations
 	Transit   TransitConfigurations
 
@@ -64,6 +65,45 @@ type LLMConfigurations struct {
 	// PollTimeout gives up on a batch that never ends. The batch keeps running on
 	// Anthropic's side; the posts stay unprocessed and the next run retries them.
 	PollTimeout time.Duration
+}
+
+// Filter providers. Claude is the default so an unset FILTER_PROVIDER keeps the
+// behaviour this service shipped with; JEV is opt-in.
+const (
+	FilterProviderClaude = "claude"
+	FilterProviderJEV    = "jev"
+)
+
+// FilterConfigurations picks which model judges is_event, and holds the
+// settings only the JEV backend needs. The Claude backend keeps reading
+// LLM.FilterModel / LLM.FilterMaxTokens, so switching back is one env var.
+type FilterConfigurations struct {
+	// Provider is FilterProviderClaude or FilterProviderJEV.
+	Provider string
+	// JEV holds the TypeSafe settings. Only validated when Provider is jev.
+	JEV JEVConfigurations
+}
+
+type JEVConfigurations struct {
+	APIKey string
+	// BaseURL is the TypeSafe API root. Overridable for the US-only endpoint
+	// (api.us.typesafe.ai, billed at 1.1x) and for tests.
+	BaseURL string
+	// Model is pinned to a version, not jev-latest: the alias moves, and a moved
+	// classifier silently changes which posts are let through.
+	Model string
+	// Threshold is the noul probability at or above which a post counts as an
+	// event. Kept low on purpose: a false positive only costs one extraction
+	// call (processing re-checks is_event), a false negative loses the event.
+	Threshold float64
+	// Concurrency is how many requests are in flight at once. The API has no
+	// batch endpoint, so this is what bounds a run's wall time.
+	Concurrency int
+	// RequestTimeout caps one HTTP call, retries not included.
+	RequestTimeout time.Duration
+	// MaxRetries is how many times a 429/529/5xx or network failure is retried
+	// before that one post is left unjudged for the next run.
+	MaxRetries int
 }
 
 type GeocodeConfigurations struct {
