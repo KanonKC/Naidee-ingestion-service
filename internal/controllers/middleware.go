@@ -33,3 +33,16 @@ func AuthenticateAdmin(r *http.Request, cfg *config.Configurations) bool {
 	// ConstantTimeCompare returns 0 for differing lengths without leaking more.
 	return subtle.ConstantTimeCompare([]byte(presented), []byte(secret)) == 1
 }
+
+const adminActorHeader = "x-admin-actor"
+
+// AdminActor is who pressed the button, as forwarded by core-api. It is only
+// trusted because it arrives on a request that already passed
+// AuthenticateAdmin: anyone holding the admin key could claim any name.
+func AdminActor(r *http.Request) string {
+	actor := r.Header.Get(adminActorHeader)
+	if len(actor) > 320 {
+		actor = actor[:320]
+	}
+	return actor
+}

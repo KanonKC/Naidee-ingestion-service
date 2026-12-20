@@ -20,6 +20,8 @@ type FilterResult struct {
 	RawPostID int64
 	IsEvent   bool
 	Error     error
+	// Call is the raw request outcome, for the admin call log.
+	Call CallInfo
 }
 
 // FilterClient is the gate contract, deliberately separate from BatchClient:

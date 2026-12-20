@@ -19,16 +19,16 @@ type Notifier interface {
 }
 
 type GoogleChat struct {
-	cfg    *config.Configurations
+	src    config.Source
 	client *http.Client
 	logger *logging.TLogger
 }
 
 var _ Notifier = (*GoogleChat)(nil)
 
-func New(cfg *config.Configurations) *GoogleChat {
+func New(cfg config.Source) *GoogleChat {
 	return &GoogleChat{
-		cfg:    cfg,
+		src:    cfg,
 		client: &http.Client{Timeout: 10 * time.Second},
 		logger: logging.New(logging.LayerProvider),
 	}
@@ -39,7 +39,7 @@ func New(cfg *config.Configurations) *GoogleChat {
 func (p *GoogleChat) Notify(ctx context.Context, message string) error {
 	logger := p.logger.SetContext("provider.googleChat.notify", logging.SetContextOptions{Silent: true})
 
-	if p.cfg.Alert.GoogleChatWebhookURL == "" {
+	if p.cfg().Alert.GoogleChatWebhookURL == "" {
 		logger.Debug(logging.Meta{Message: "Alert skipped, no webhook configured", Data: map[string]any{"alert": message}})
 		return nil
 	}
@@ -49,7 +49,7 @@ func (p *GoogleChat) Notify(ctx context.Context, message string) error {
 		return fmt.Errorf("marshal google chat payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.Alert.GoogleChatWebhookURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg().Alert.GoogleChatWebhookURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build google chat request: %w", err)
 	}
@@ -68,3 +68,7 @@ func (p *GoogleChat) Notify(ctx context.Context, message string) error {
 	logger.Info(logging.Meta{Message: "Alert delivered"})
 	return nil
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (p *GoogleChat) cfg() *config.Configurations { return p.src.Get() }

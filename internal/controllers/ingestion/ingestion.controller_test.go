@@ -164,6 +164,9 @@ func TestTriggerAcknowledgesAndRunsInTheBackground(t *testing.T) {
 	if body.Status != "accepted" {
 		t.Fatalf("expected status accepted, got %q", body.Status)
 	}
+	if body.RunID != 7 {
+		t.Fatalf("expected the new run id 7 in the response, got %d", body.RunID)
+	}
 
 	// Let the background run finish so it does not leak into the next test.
 	controller.ingestionService.WaitIdle(context.Background())

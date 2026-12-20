@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/runmeta"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,12 +27,13 @@ func (r *Repository) Create(ctx context.Context, sourceKind string) (int64, erro
 	logger := r.logger.SetContext("repository.ingestionRun.create", logging.SetContextOptions{Silent: true})
 
 	const query = `
-		INSERT INTO ingestion_runs (source_kind, status)
-		VALUES ($1, 'running')
+		INSERT INTO ingestion_runs (source_kind, status, trigger, triggered_by)
+		VALUES ($1, 'running', $2, $3)
 		RETURNING id`
 
+	meta := runmeta.From(ctx)
 	var id int64
-	if err := r.db.QueryRow(ctx, query, sourceKind).Scan(&id); err != nil {
+	if err := r.db.QueryRow(ctx, query, sourceKind, meta.Trigger, meta.TriggeredBy).Scan(&id); err != nil {
 		logger.Error(logging.Meta{Message: "Failed to create ingestion run", Data: map[string]any{"source_kind": sourceKind}, Error: err})
 		return 0, fmt.Errorf("create ingestion_run: %w", err)
 	}

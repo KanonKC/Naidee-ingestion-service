@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/runmeta"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,10 +27,11 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 func (r *Repository) Create(ctx context.Context, status string) (int64, error) {
 	logger := r.logger.SetContext("repository.filterRun.create", logging.SetContextOptions{Silent: true})
 
-	const query = `INSERT INTO filter_runs (status) VALUES ($1) RETURNING id`
+	const query = `INSERT INTO filter_runs (status, trigger, triggered_by) VALUES ($1, $2, $3) RETURNING id`
 
+	meta := runmeta.From(ctx)
 	var id int64
-	if err := r.db.QueryRow(ctx, query, status).Scan(&id); err != nil {
+	if err := r.db.QueryRow(ctx, query, status, meta.Trigger, meta.TriggeredBy).Scan(&id); err != nil {
 		logger.Error(logging.Meta{Message: "Failed to create filter run", Error: err})
 		return 0, fmt.Errorf("create filter_run: %w", err)
 	}

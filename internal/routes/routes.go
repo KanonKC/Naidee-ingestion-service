@@ -9,6 +9,7 @@ import (
 	"event/ingestion-service/internal/config"
 	filtercontroller "event/ingestion-service/internal/controllers/filter"
 	ingestioncontroller "event/ingestion-service/internal/controllers/ingestion"
+	pipelinecontroller "event/ingestion-service/internal/controllers/pipeline"
 	processingcontroller "event/ingestion-service/internal/controllers/processing"
 	systemcontroller "event/ingestion-service/internal/controllers/system"
 	"event/ingestion-service/internal/cron"
@@ -22,10 +23,13 @@ import (
 	"event/ingestion-service/internal/repositories/igrawpost"
 	"event/ingestion-service/internal/repositories/igsource"
 	"event/ingestion-service/internal/repositories/ingestionrun"
+	"event/ingestion-service/internal/repositories/llmcall"
+	"event/ingestion-service/internal/repositories/pipelinerun"
 	"event/ingestion-service/internal/repositories/processingrun"
 	"event/ingestion-service/internal/repositories/venue"
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
+	"event/ingestion-service/internal/services/pipeline"
 	"event/ingestion-service/internal/services/processing"
 	systemservice "event/ingestion-service/internal/services/system"
 
@@ -43,12 +47,20 @@ type App struct {
 	IngestionService  *ingestion.Service
 	FilterService     *filter.Service
 	ProcessingService *processing.Service
+	PipelineService   *pipeline.Service
+	PipelineRunRepo   *pipelinerun.Repository
+	LLMCallRepo       *llmcall.Repository
+	Reloader          *configReloader
 }
 
 // Build wires every dependency by hand, mirroring routes.ts in blaze-backend:
 // providers, then repositories, then services, then controllers, then routes.
 // No DI container — the wiring is meant to be readable top to bottom.
-func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *App {
+//
+// cfg is the live configuration; runtime reloads it when an admin edits a
+// value (see config.Runtime).
+func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App {
+	cfg := runtime.Source()
 	logger := logging.New(logging.LayerOther).SetContext("routes.build", logging.SetContextOptions{Silent: true})
 
 	// Providers
@@ -66,6 +78,8 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	venueRepository := venue.NewRepository(db)
 	processingRunRepository := processingrun.NewRepository(db)
 	filterRunRepository := filterrun.NewRepository(db)
+	llmCallRepository := llmcall.NewRepository(db)
+	pipelineRunRepository := pipelinerun.NewRepository(db)
 
 	// Service Layer
 	systemSvc := systemservice.NewService(db)
@@ -93,11 +107,25 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 		geocodeProvider,
 	)
 
+	filterService.SetCallLog(llmCallRepository)
+	processingService.SetCallLog(llmCallRepository)
+
+	ingestionCron := cron.New(cfg, ingestionService)
+	filterCron := cron.NewFilter(cfg, filterService)
+	processingCron := cron.NewProcessing(cfg, processingService)
+	pipelineService := pipeline.NewService(ingestionService, filterService, processingService, map[string]pipeline.Scheduler{
+		"ingestion":  ingestionCron,
+		"filter":     filterCron,
+		"processing": processingCron,
+	})
+	reloader := &configReloader{runtime: runtime, crons: []scheduleSyncer{ingestionCron, filterCron, processingCron}}
+
 	// Controller Layer
 	systemCtrl := systemcontroller.NewController(systemSvc)
 	ingestionCtrl := ingestioncontroller.NewController(ctx, cfg, ingestionService)
 	filterCtrl := filtercontroller.NewController(ctx, cfg, filterService)
 	processingCtrl := processingcontroller.NewController(ctx, cfg, processingService)
+	pipelineCtrl := pipelinecontroller.NewController(ctx, cfg, pipelineService, reloader)
 
 	// Routes — this service is write-side only. /health is for container
 	// health checks; the admin routes are internal tooling and never public.
@@ -105,13 +133,17 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", systemCtrl.Health)
 
-	if cfg.Admin.APIKey != "" {
+	if cfg.Get().Admin.APIKey != "" {
 		mux.HandleFunc("POST /api/v1/admin/ingestion/trigger", ingestionCtrl.Trigger)
 		mux.HandleFunc("GET /api/v1/admin/ingestion/runs/{id}", ingestionCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/filter/trigger", filterCtrl.TriggerRun)
 		mux.HandleFunc("GET /api/v1/admin/filter/runs/{id}", filterCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/processing/trigger", processingCtrl.TriggerRun)
 		mux.HandleFunc("GET /api/v1/admin/processing/runs/{id}", processingCtrl.GetRun)
+		mux.HandleFunc("POST /api/v1/admin/pipeline/run-all", pipelineCtrl.RunAll)
+		mux.HandleFunc("GET /api/v1/admin/pipeline/status", pipelineCtrl.Status)
+		mux.HandleFunc("GET /api/v1/admin/config/status", pipelineCtrl.ConfigStatus)
+		mux.HandleFunc("POST /api/v1/admin/config/reload", pipelineCtrl.ReloadConfig)
 		logger.Info(logging.Meta{Message: "Admin routes enabled", Data: map[string]any{"routes": []string{
 			"POST /api/v1/admin/ingestion/trigger",
 			"GET /api/v1/admin/ingestion/runs/{id}",
@@ -119,6 +151,10 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 			"GET /api/v1/admin/filter/runs/{id}",
 			"POST /api/v1/admin/processing/trigger",
 			"GET /api/v1/admin/processing/runs/{id}",
+			"POST /api/v1/admin/pipeline/run-all",
+			"GET /api/v1/admin/pipeline/status",
+			"GET /api/v1/admin/config/status",
+			"POST /api/v1/admin/config/reload",
 		}}})
 	} else {
 		// Registering them unauthenticated would be worse than not having them.
@@ -126,7 +162,7 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 	}
 
 	server := &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", cfg.BindAddress, cfg.Port),
+		Addr:              fmt.Sprintf("%s:%d", cfg.Get().BindAddress, cfg.Get().Port),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -136,11 +172,15 @@ func Build(ctx context.Context, cfg *config.Configurations, db *pgxpool.Pool) *A
 
 	return &App{
 		Server:            server,
-		IngestionCron:     cron.New(cfg, ingestionService),
-		FilterCron:        cron.NewFilter(cfg, filterService),
-		ProcessingCron:    cron.NewProcessing(cfg, processingService),
+		IngestionCron:     ingestionCron,
+		FilterCron:        filterCron,
+		ProcessingCron:    processingCron,
 		IngestionService:  ingestionService,
 		FilterService:     filterService,
 		ProcessingService: processingService,
+		PipelineService:   pipelineService,
+		PipelineRunRepo:   pipelineRunRepository,
+		LLMCallRepo:       llmCallRepository,
+		Reloader:          reloader,
 	}
 }

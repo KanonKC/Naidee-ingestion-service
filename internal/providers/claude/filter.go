@@ -19,17 +19,15 @@ import (
 // questions with different token budgets — sharing a struct would only invite a
 // caller to submit one prompt and decode the other.
 type Filter struct {
-	cfg    *config.Configurations
-	client anthropic.Client
+	src    config.Source
 	logger *logging.TLogger
 }
 
 var _ FilterClient = (*Filter)(nil)
 
-func NewFilter(cfg *config.Configurations) *Filter {
+func NewFilter(cfg config.Source) *Filter {
 	return &Filter{
-		cfg:    cfg,
-		client: anthropic.NewClient(option.WithAPIKey(cfg.LLM.APIKey)),
+		src:    cfg,
 		logger: logging.New(logging.LayerProvider),
 	}
 }
@@ -51,8 +49,8 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []FilterRequest) (string
 		requests = append(requests, anthropic.MessageBatchNewParamsRequest{
 			CustomID: strconv.FormatInt(req.RawPostID, 10),
 			Params: anthropic.MessageBatchNewParamsRequestParams{
-				Model:     anthropic.Model(p.cfg.LLM.FilterModel),
-				MaxTokens: p.cfg.LLM.FilterMaxTokens,
+				Model:     anthropic.Model(p.cfg().LLM.FilterModel),
+				MaxTokens: p.cfg().LLM.FilterMaxTokens,
 				System: []anthropic.TextBlockParam{{
 					Text: filterSystemPrompt,
 					// Identical for every request in the batch, so it is written
@@ -68,7 +66,7 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []FilterRequest) (string
 		})
 	}
 
-	batch, err := p.client.Messages.Batches.New(ctx, anthropic.MessageBatchNewParams{Requests: requests})
+	batch, err := p.client().Messages.Batches.New(ctx, anthropic.MessageBatchNewParams{Requests: requests})
 	if err != nil {
 		logger.Error(logging.Meta{Message: "Failed to submit filter batch", Data: map[string]any{"requests": len(requests)}, Error: err})
 		return "", fmt.Errorf("submit filter message batch: %w", err)
@@ -81,7 +79,7 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []FilterRequest) (string
 func (p *Filter) PollFilter(ctx context.Context, batchID string) (BatchStatus, error) {
 	logger := p.logger.SetContext("provider.claude.pollFilter", logging.SetContextOptions{Silent: true})
 
-	batch, err := p.client.Messages.Batches.Get(ctx, batchID)
+	batch, err := p.client().Messages.Batches.Get(ctx, batchID)
 	if err != nil {
 		logger.Warn(logging.Meta{Message: "Failed to poll filter batch", Data: map[string]any{"batch_id": batchID}, Error: err})
 		return BatchStatus{}, fmt.Errorf("poll filter message batch %s: %w", batchID, err)
@@ -101,7 +99,7 @@ func (p *Filter) PollFilter(ctx context.Context, batchID string) (BatchStatus, e
 func (p *Filter) FetchFilterResults(ctx context.Context, batchID string) ([]FilterResult, error) {
 	logger := p.logger.SetContext("provider.claude.fetchFilterResults", logging.SetContextOptions{Silent: true})
 
-	stream := p.client.Messages.Batches.ResultsStreaming(ctx, batchID)
+	stream := p.client().Messages.Batches.ResultsStreaming(ctx, batchID)
 	defer stream.Close()
 
 	results := make([]FilterResult, 0)
@@ -120,7 +118,9 @@ func (p *Filter) FetchFilterResults(ctx context.Context, batchID string) ([]Filt
 			continue
 		}
 
-		results = append(results, decodeFilterEntry(rawPostID, entry))
+		result := decodeFilterEntry(rawPostID, entry)
+		result.Call = callInfo(entry)
+		results = append(results, result)
 	}
 	if err := stream.Err(); err != nil {
 		logger.Error(logging.Meta{Message: "Failed to read filter batch results", Data: map[string]any{"batch_id": batchID}, Error: err})
@@ -166,4 +166,15 @@ func decodeFilterEntry(rawPostID int64, entry anthropic.MessageBatchIndividualRe
 	}
 
 	return FilterResult{RawPostID: rawPostID, IsEvent: payload.IsEvent}
+}
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (p *Filter) cfg() *config.Configurations { return p.src.Get() }
+
+// client is built per call so a rotated ANTHROPIC_API_KEY takes effect on the
+// next request without a restart.
+func (p *Filter) client() *anthropic.Client {
+	c := anthropic.NewClient(option.WithAPIKey(p.cfg().LLM.APIKey))
+	return &c
 }

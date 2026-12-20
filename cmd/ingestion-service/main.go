@@ -16,13 +16,18 @@ import (
 	"event/ingestion-service/internal/config"
 	"event/ingestion-service/internal/libs"
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/repositories/appconfig"
+	"event/ingestion-service/internal/repositories/llmcall"
+	"event/ingestion-service/internal/repositories/runlog"
 	"event/ingestion-service/internal/routes"
 )
 
 func main() {
-	// Config is validated before anything else so a missing variable is a boot
-	// failure with a readable message, not a mystery at the first cron tick.
-	cfg, err := config.Load()
+	// The environment is checked first for what reaching the database needs.
+	// The rest may come from admin config (app_configs), so the full check runs
+	// once both are merged: a missing variable is still a boot failure with a
+	// readable message, not a mystery at the first cron tick.
+	cfg, err := config.LoadEnv()
 	if err != nil {
 		// The logger is not configured yet, so this one goes straight to stderr.
 		os.Stderr.WriteString("ingestion-service failed to start: " + err.Error() + "\n")
@@ -42,7 +47,35 @@ func main() {
 	}
 	defer libs.ClosePostgres()
 
-	app := routes.Build(ctx, cfg, db)
+	runtime := config.NewRuntime(cfg, appconfig.NewRepository(db).LoadAll)
+	if _, err := runtime.Reload(ctx); err != nil {
+		// No app_configs table yet (core-api migration not deployed) must not
+		// stop a service that is fully configured from env.
+		logger.Warn(logging.Meta{Message: "Admin config not applied, checking env alone", Error: err})
+		if err := cfg.Validate(); err != nil {
+			logger.Error(logging.Meta{Message: "Invalid configuration — refusing to start", Error: err})
+			os.Exit(1)
+		}
+	}
+	for _, problem := range runtime.Status().Problems {
+		logger.Warn(logging.Meta{Message: "Admin config problem: " + problem})
+	}
+
+	// Run log lines go to pipeline_run_logs from here on, for the admin page.
+	runLogs := runlog.NewWriter(db)
+	runLogCtx, stopRunLogs := context.WithCancel(context.WithoutCancel(ctx))
+	runLogs.Start(runLogCtx)
+	logging.SetRunLogSink(runLogs.Sink)
+
+	app := routes.Build(ctx, runtime, db)
+
+	// Nothing can be in flight yet, so any open run row belongs to a process
+	// that died. Close them before a scheduler can open a new one.
+	if closed, err := app.PipelineRunRepo.CloseOrphaned(ctx); err != nil {
+		logger.Warn(logging.Meta{Message: "Could not close orphaned runs", Error: err})
+	} else {
+		logger.Info(logging.Meta{Message: "Orphaned runs closed", Data: closed})
+	}
 
 	// Startup token check: a dead token must fail the boot, not the 3am run.
 	tokenCtx, cancelToken := context.WithTimeout(ctx, 30*time.Second)
@@ -69,6 +102,9 @@ func main() {
 		os.Exit(1)
 	}
 
+	go refreshConfig(ctx, app.Reloader, cfg.Admin.ConfigRefreshInterval)
+	go pruneCallLogs(ctx, app.LLMCallRepo, cfg.Admin.LLMLogRetentionDays)
+
 	go func() {
 		logger.Info(logging.Meta{Message: "HTTP server listening", Data: map[string]any{"addr": app.Server.Addr}})
 		if err := app.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -91,9 +127,72 @@ func main() {
 	app.IngestionService.WaitIdle(shutdownCtx)
 	app.FilterService.WaitIdle(shutdownCtx)
 	app.ProcessingService.WaitIdle(shutdownCtx)
+	app.PipelineService.WaitIdle(shutdownCtx)
 	if err := app.Server.Shutdown(shutdownCtx); err != nil {
 		logger.Error(logging.Meta{Message: "HTTP server shutdown failed", Error: err})
 	}
 
+	// Last: the drained runs above still write their closing log lines.
+	logging.SetRunLogSink(nil)
+	stopRunLogs()
+	select {
+	case <-runLogs.Done():
+	case <-shutdownCtx.Done():
+	}
+
 	logger.Info(logging.Meta{Message: "Shutdown complete"})
+}
+
+type reloader interface {
+	Reload(ctx context.Context) error
+}
+
+// refreshConfig re-reads app_configs on an interval. Saving in the admin
+// already reloads immediately; this covers a reload call that failed and
+// edits made straight in the database.
+func refreshConfig(ctx context.Context, r reloader, every time.Duration) {
+	logger := logging.New(logging.LayerOther).SetContext("service.configRefresh", logging.SetContextOptions{Silent: true})
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := r.Reload(ctx); err != nil {
+				logger.Warn(logging.Meta{Message: "Config refresh rejected, keeping the current configuration", Error: err})
+			}
+		}
+	}
+}
+
+// pruneCallLogs enforces LLM_LOG_RETENTION_DAYS once at boot and then every
+// six hours.
+func pruneCallLogs(ctx context.Context, repo *llmcall.Repository, days int) {
+	if days <= 0 {
+		return
+	}
+	logger := logging.New(logging.LayerOther).SetContext("service.pruneCallLogs", logging.SetContextOptions{Silent: true})
+	prune := func() {
+		deleted, err := repo.DeleteOlderThan(ctx, time.Now().AddDate(0, 0, -days))
+		if err != nil {
+			logger.Warn(logging.Meta{Message: "Failed to prune llm call logs", Error: err})
+			return
+		}
+		if deleted > 0 {
+			logger.Info(logging.Meta{Message: "Pruned llm call logs", Data: map[string]any{"deleted": deleted, "retention_days": days}})
+		}
+	}
+
+	prune()
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			prune()
+		}
+	}
 }

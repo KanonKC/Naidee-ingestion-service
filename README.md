@@ -118,6 +118,25 @@ Everything comes from one environment and is validated at startup — a missing 
 | `PROCESSING_CRON_SCHEDULE` | `*/30 * * * *` | processing cron, every 30 minutes — independent of `CRON_SCHEDULE` |
 | `PROCESSING_RUN_ON_STARTUP` | `false` | trigger processing immediately on boot |
 | `ADMIN_API_KEY` | | optional; empty disables every admin route. Min 32 chars |
+| `CONFIG_ENCRYPTION_KEY` | | base64 of 32 random bytes (`openssl rand -base64 32`). Same value as core-api. Needed to read secrets saved in the admin page |
+| `CONFIG_REFRESH_INTERVAL` | `1m` | how often `app_configs` is re-read; saving in the admin also reloads at once |
+| `LLM_LOG_RETENTION_DAYS` | `180` | `llm_call_logs` older than this are deleted; `0` keeps everything |
+
+### Admin config overrides
+
+Every variable in the table above except `DATABASE_URL`, `PORT`, `HTTP_BIND_ADDRESS`, `ENV`, `ADMIN_API_KEY`, `CONFIG_ENCRYPTION_KEY`, `CONFIG_REFRESH_INTERVAL`, `LLM_LOG_RETENTION_DAYS` and the `*_RUN_ON_STARTUP` flags can also be set from the admin page in the website. The value in force for each key is, in order: the admin value (`app_configs`, written by core-api), then the env var, then the default above. Removing the admin value falls back to env.
+
+- Secrets (`IG_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, `GOOGLE_CHAT_WEBHOOK_URL`) are stored AES-256-GCM encrypted with `CONFIG_ENCRYPTION_KEY` and never leave the service unmasked.
+- The merged configuration must pass the same checks as at boot. A change that does not is rejected and the previous configuration stays in force; a single unusable row (bad value, secret that will not decrypt) is skipped and reported.
+- Schedules move to the new cron expression without a restart. Other values apply from the next request or run.
+- The full catalog is `internal/config/overrides.go`; core-api's copy must match it.
+
+### Run history and model call logs
+
+- Every log line of a run (info and above) is also written to `pipeline_run_logs`, so the admin page can show a run's timeline.
+- Every request in a filter or processing batch is written to `llm_call_logs`: the user message sent, the raw result line from the Batch API, the model's text, the parsed result, token usage and the prompt hash. Each system prompt version is stored once in `llm_prompts`.
+- Runs record `trigger` (`cron` or `manual`) and `triggered_by` (the admin, forwarded by core-api in `x-admin-actor`).
+- At boot, runs left open by a process that died are closed as `failed` with an "interrupted by restart" error.
 
 ## HTTP endpoints
 
@@ -140,8 +159,10 @@ curl -X POST http://localhost:8082/api/v1/admin/ingestion/trigger -H "x-api-key:
 ```
 
 ```json
-{ "status": "accepted", "message": "Ingestion run started. Watch the ingestion_runs table or the logs for the outcome." }
+{ "run_id": 42, "status": "accepted", "message": "Ingestion run started. Watch the ingestion_runs table or the logs for the outcome." }
 ```
+
+A `409` carries the `run_id` of the run already in progress.
 
 `?post_limit=N` overrides `IG_MEDIA_LIMIT` (default 25) for just this run — how many recent posts to pull per account. Omit it (or pass 0) to use the configured default; a non-positive or non-numeric value is a `400`.
 
@@ -174,6 +195,18 @@ curl -X POST "http://localhost:8082/api/v1/admin/ingestion/trigger?wait=true" -H
 A finished run whose `status` is `failed` still comes back as `200`: the request succeeded, and the counters are worth reading. Only a run that never started is a `500`.
 
 Synchronous runs are capped at 15 minutes. Both modes are cancelled on shutdown, and shutdown waits for an in-flight manual run so its `ingestion_runs` row does not stay stuck on `running`.
+
+### `POST /api/v1/admin/pipeline/run-all`
+
+Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped.
+
+### `GET /api/v1/admin/pipeline/status`
+
+Next cron fire time per step and whether a Run all is in progress.
+
+### `GET /api/v1/admin/config/status` and `POST /api/v1/admin/config/reload`
+
+Status lists every editable key with its source (`admin`, `env`, `default`, `unset`) and value, secrets masked to the last 4 characters. Reload re-reads `app_configs` now; `422` with the reason when the merged configuration is rejected.
 
 ### `GET /api/v1/admin/ingestion/runs/{id}`
 

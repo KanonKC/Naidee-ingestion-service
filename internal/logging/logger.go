@@ -44,6 +44,11 @@ type TLogger struct {
 	context       string
 	transactionID string
 	fields        []slog.Attr
+
+	// runID and step are lifted out of fields so a line that belongs to a
+	// pipeline run can also be copied to pipeline_run_logs for the admin page.
+	runID int64
+	step  string
 }
 
 func New(layer Layer) *TLogger {
@@ -69,6 +74,16 @@ func (l *TLogger) SetContext(context string, options ...SetContextOptions) *TLog
 func (l *TLogger) With(key string, value any) *TLogger {
 	next := l.clone()
 	next.fields = append(next.fields, slog.Any(key, value))
+	switch key {
+	case "run_id":
+		if id, ok := value.(int64); ok {
+			next.runID = id
+		}
+	case "step":
+		if step, ok := value.(string); ok {
+			next.step = step
+		}
+	}
 	return next
 }
 
@@ -80,6 +95,8 @@ func (l *TLogger) clone() *TLogger {
 		context:       l.context,
 		transactionID: l.transactionID,
 		fields:        fields,
+		runID:         l.runID,
+		step:          l.step,
 	}
 }
 
@@ -105,14 +122,17 @@ func (l *TLogger) createPayload(meta Meta) []any {
 
 func (l *TLogger) Info(meta Meta) {
 	libs.Logger.Info(meta.Message, l.createPayload(meta)...)
+	l.toRunLog("info", meta)
 }
 
 func (l *TLogger) Warn(meta Meta) {
 	libs.Logger.Warn(meta.Message, l.createPayload(meta)...)
+	l.toRunLog("warn", meta)
 }
 
 func (l *TLogger) Error(meta Meta) {
 	libs.Logger.Error(meta.Message, l.createPayload(meta)...)
+	l.toRunLog("error", meta)
 }
 
 func (l *TLogger) Debug(meta Meta) {

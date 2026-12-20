@@ -10,11 +10,12 @@ import (
 	"event/ingestion-service/internal/config"
 	"event/ingestion-service/internal/controllers"
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/runmeta"
 	filterservice "event/ingestion-service/internal/services/filter"
 )
 
 type Controller struct {
-	cfg           *config.Configurations
+	src           config.Source
 	filterService *filterservice.Service
 	logger        *logging.TLogger
 
@@ -24,9 +25,9 @@ type Controller struct {
 	baseCtx context.Context
 }
 
-func NewController(baseCtx context.Context, cfg *config.Configurations, filterService *filterservice.Service) *Controller {
+func NewController(baseCtx context.Context, cfg config.Source, filterService *filterservice.Service) *Controller {
 	return &Controller{
-		cfg:           cfg,
+		src:           cfg,
 		filterService: filterService,
 		logger:        logging.New(logging.LayerController),
 		baseCtx:       baseCtx,
@@ -47,7 +48,7 @@ func NewController(baseCtx context.Context, cfg *config.Configurations, filterSe
 func (c *Controller) TriggerRun(w http.ResponseWriter, r *http.Request) {
 	logger := c.logger.SetContext("controller.filter.triggerRun")
 
-	if !controllers.AuthenticateAdmin(r, c.cfg) {
+	if !controllers.AuthenticateAdmin(r, c.cfg()) {
 		logger.Warn(logging.Meta{Message: "Invalid admin key"})
 		respond(w, logger, http.StatusUnauthorized, errorResponse{Error: "invalid admin key"})
 		return
@@ -59,7 +60,7 @@ func (c *Controller) TriggerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	runID, started, err := c.filterService.TriggerAsync(c.baseCtx, limit)
+	runID, started, err := c.filterService.TriggerAsync(runmeta.WithManual(c.baseCtx, controllers.AdminActor(r)), limit)
 	if errors.Is(err, filterservice.ErrInvalidLimit) {
 		respond(w, logger, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
@@ -89,7 +90,7 @@ func (c *Controller) TriggerRun(w http.ResponseWriter, r *http.Request) {
 func (c *Controller) GetRun(w http.ResponseWriter, r *http.Request) {
 	logger := c.logger.SetContext("controller.filter.getRun", logging.SetContextOptions{Silent: true})
 
-	if !controllers.AuthenticateAdmin(r, c.cfg) {
+	if !controllers.AuthenticateAdmin(r, c.cfg()) {
 		logger.Warn(logging.Meta{Message: "Invalid admin key"})
 		respond(w, logger, http.StatusUnauthorized, errorResponse{Error: "invalid admin key"})
 		return
@@ -137,3 +138,7 @@ func respond(w http.ResponseWriter, logger *logging.TLogger, status int, body an
 		logger.Error(logging.Meta{Message: "Failed to write response", Error: err})
 	}
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (c *Controller) cfg() *config.Configurations { return c.src.Get() }

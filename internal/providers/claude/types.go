@@ -34,6 +34,8 @@ type ExtractionResult struct {
 	Tags            []string
 	RegistrationURL *string
 	Error           error
+	// Call is the raw request outcome, for the admin call log.
+	Call CallInfo
 }
 
 // BatchStatus is the poll answer, trimmed to what the orchestrator acts on.

@@ -106,6 +106,16 @@ type AlertConfigurations struct {
 }
 
 type AdminConfigurations struct {
+	// ConfigEncryptionKey decrypts secret values stored in app_configs
+	// (AES-256-GCM, 32 bytes, base64). Env only: it cannot live in the table it
+	// unlocks. Empty means secret overrides are ignored.
+	ConfigEncryptionKey string
+	// ConfigRefreshInterval is how often app_configs is re-read. Saving in the
+	// admin also triggers an immediate reload, so this is only a backstop.
+	ConfigRefreshInterval time.Duration
+	// LLMLogRetentionDays prunes llm_call_logs older than this. 0 keeps all.
+	LLMLogRetentionDays int
+
 	// APIKey guards every admin route (ingestion's and processing's alike),
 	// checked via the same x-api-key header and AuthenticateAdmin middleware.
 	// When empty, none of the admin routes are registered at all — an

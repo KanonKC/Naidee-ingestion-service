@@ -11,6 +11,7 @@ import (
 	"event/ingestion-service/internal/config"
 	"event/ingestion-service/internal/controllers"
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/runmeta"
 	ingestionservice "event/ingestion-service/internal/services/ingestion"
 )
 
@@ -19,7 +20,7 @@ import (
 const manualRunTimeout = 15 * time.Minute
 
 type Controller struct {
-	cfg              *config.Configurations
+	src              config.Source
 	ingestionService *ingestionservice.Service
 	logger           *logging.TLogger
 
@@ -29,9 +30,9 @@ type Controller struct {
 	baseCtx context.Context
 }
 
-func NewController(baseCtx context.Context, cfg *config.Configurations, ingestionService *ingestionservice.Service) *Controller {
+func NewController(baseCtx context.Context, cfg config.Source, ingestionService *ingestionservice.Service) *Controller {
 	return &Controller{
-		cfg:              cfg,
+		src:              cfg,
 		ingestionService: ingestionService,
 		logger:           logging.New(logging.LayerController),
 		baseCtx:          baseCtx,
@@ -51,7 +52,7 @@ func NewController(baseCtx context.Context, cfg *config.Configurations, ingestio
 func (c *Controller) Trigger(w http.ResponseWriter, r *http.Request) {
 	logger := c.logger.SetContext("controller.ingestion.trigger")
 
-	if !controllers.AuthenticateAdmin(r, c.cfg) {
+	if !controllers.AuthenticateAdmin(r, c.cfg()) {
 		logger.Warn(logging.Meta{Message: "Invalid admin key"})
 		respond(w, logger, http.StatusUnauthorized, errorResponse{Message: "Invalid admin key"})
 		return
@@ -64,29 +65,35 @@ func (c *Controller) Trigger(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Query().Get("wait") == "true" {
-		c.triggerAndWait(w, logger, postLimit)
+		c.triggerAndWait(w, r, logger, postLimit)
 		return
 	}
 
 	logger.Info(logging.Meta{Message: "Manual ingestion trigger received", Data: map[string]any{"mode": "async", "post_limit": postLimit}})
 
-	started, err := c.ingestionService.TriggerAsync(c.baseCtx, postLimit)
+	runID, started, err := c.ingestionService.TriggerAsync(runmeta.WithManual(c.baseCtx, controllers.AdminActor(r)), postLimit)
 	if stderrors.Is(err, ingestionservice.ErrInvalidPostLimit) {
 		respond(w, logger, http.StatusBadRequest, errorResponse{Message: err.Error()})
 		return
 	}
+	if err != nil {
+		logger.Error(logging.Meta{Message: "Manual ingestion run could not start", Error: err})
+		respond(w, logger, http.StatusInternalServerError, errorResponse{Message: "Ingestion run could not start"})
+		return
+	}
 	if !started {
-		respond(w, logger, http.StatusConflict, errorResponse{Message: "An ingestion run is already in progress"})
+		respond(w, logger, http.StatusConflict, conflictResponse{Message: "An ingestion run is already in progress", RunID: runID})
 		return
 	}
 
 	respond(w, logger, http.StatusAccepted, acceptedResponse{
+		RunID:   runID,
 		Status:  "accepted",
 		Message: "Ingestion run started. Watch the ingestion_runs table or the logs for the outcome.",
 	})
 }
 
-func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogger, postLimit int) {
+func (c *Controller) triggerAndWait(w http.ResponseWriter, r *http.Request, logger *logging.TLogger, postLimit int) {
 	logger.Info(logging.Meta{Message: "Manual ingestion trigger received", Data: map[string]any{"mode": "wait", "post_limit": postLimit}})
 
 	// The server's write timeout is sized for the health endpoint, so extend the
@@ -95,7 +102,7 @@ func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogg
 		logger.Warn(logging.Meta{Message: "Could not extend the write deadline for a synchronous run", Error: err})
 	}
 
-	runCtx, cancel := context.WithTimeout(c.baseCtx, manualRunTimeout)
+	runCtx, cancel := context.WithTimeout(runmeta.WithManual(c.baseCtx, controllers.AdminActor(r)), manualRunTimeout)
 	defer cancel()
 
 	summary, err := c.ingestionService.RunWithLimit(runCtx, postLimit)
@@ -121,7 +128,7 @@ func (c *Controller) triggerAndWait(w http.ResponseWriter, logger *logging.TLogg
 func (c *Controller) GetRun(w http.ResponseWriter, r *http.Request) {
 	logger := c.logger.SetContext("controller.ingestion.getRun", logging.SetContextOptions{Silent: true})
 
-	if !controllers.AuthenticateAdmin(r, c.cfg) {
+	if !controllers.AuthenticateAdmin(r, c.cfg()) {
 		logger.Warn(logging.Meta{Message: "Invalid admin key"})
 		respond(w, logger, http.StatusUnauthorized, errorResponse{Message: "Invalid admin key"})
 		return
@@ -170,3 +177,7 @@ func respond(w http.ResponseWriter, logger *logging.TLogger, status int, body an
 		logger.Error(logging.Meta{Message: "Failed to write response", Error: err})
 	}
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (c *Controller) cfg() *config.Configurations { return c.src.Get() }

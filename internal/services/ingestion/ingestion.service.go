@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"event/ingestion-service/internal/config"
@@ -19,7 +20,7 @@ import (
 // Service orchestrates one ingestion run: read the whitelist, fetch each
 // account through Business Discovery, land the posts, record the outcome.
 type Service struct {
-	cfg               *config.Configurations
+	src               config.Source
 	igSourceRepo      IgSourceRepository
 	igRawPostRepo     IgRawPostRepository
 	ingestionRunRepo  IngestionRunRepository
@@ -29,10 +30,13 @@ type Service struct {
 
 	// running guards against a slow run overlapping the next cron tick.
 	running sync.Mutex
+	// currentRunID lets the trigger endpoint say *which* run is in the way when
+	// it answers 409.
+	currentRunID atomic.Int64
 }
 
 func NewService(
-	cfg *config.Configurations,
+	cfg config.Source,
 	igSourceRepo IgSourceRepository,
 	igRawPostRepo IgRawPostRepository,
 	ingestionRunRepo IngestionRunRepository,
@@ -40,7 +44,7 @@ func NewService(
 	notifier googlechat.Notifier,
 ) *Service {
 	return &Service{
-		cfg:               cfg,
+		src:               cfg,
 		igSourceRepo:      igSourceRepo,
 		igRawPostRepo:     igRawPostRepo,
 		ingestionRunRepo:  ingestionRunRepo,
@@ -96,10 +100,11 @@ func (s *Service) RunWithLimit(ctx context.Context, postLimit int) (*RunSummary,
 	return s.run(ctx, limit)
 }
 
-// TriggerAsync starts a run in the background and returns whether it started.
-// The manual trigger endpoint uses this: an ingestion pass takes far longer than
-// a request should, so the caller gets an acknowledgement and watches
-// ingestion_runs for the outcome.
+// TriggerAsync starts a run in the background and reports whether it started,
+// along with the id of the relevant run: the new one when it started, the one
+// already in flight when it did not. The manual trigger endpoint uses this: an
+// ingestion pass takes far longer than a request should, so the caller gets a
+// run id and watches ingestion_runs for the outcome.
 //
 // postLimit overrides IG_MEDIA_LIMIT for this run — how many recent posts to
 // pull per source. Pass 0 to use the configured default; any other value must
@@ -107,33 +112,42 @@ func (s *Service) RunWithLimit(ctx context.Context, postLimit int) (*RunSummary,
 //
 // ctx must outlive the request — pass the application context, not r.Context(),
 // or the run is cancelled the moment the response is written.
-func (s *Service) TriggerAsync(ctx context.Context, postLimit int) (bool, error) {
+func (s *Service) TriggerAsync(ctx context.Context, postLimit int) (runID int64, started bool, err error) {
+	logger := s.logger.SetContext("service.ingestion.triggerAsync", logging.SetContextOptions{Silent: true})
+
 	limit, err := s.resolvePostLimit(postLimit)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 
 	if !s.running.TryLock() {
-		s.logger.SetContext("service.ingestion.triggerAsync", logging.SetContextOptions{Silent: true}).
-			Warn(logging.Meta{Message: "ingestion run skipped, previous run still in progress"})
-		return false, nil
+		logger.Warn(logging.Meta{Message: "ingestion run skipped, previous run still in progress"})
+		return s.currentRunID.Load(), false, nil
+	}
+
+	// The row is opened synchronously so the caller gets a run id it can poll
+	// immediately, the same way filter and processing do it.
+	runID, err = s.openRun(ctx)
+	if err != nil {
+		s.running.Unlock()
+		logger.Error(logging.Meta{Message: "Failed to open ingestion run", Error: err})
+		return 0, false, err
 	}
 
 	go func() {
 		defer s.running.Unlock()
-		logger := s.logger.SetContext("service.ingestion.triggerAsync", logging.SetContextOptions{Silent: true})
-		if _, err := s.run(ctx, limit); err != nil {
+		if _, err := s.runWithID(ctx, runID, limit); err != nil {
 			logger.Error(logging.Meta{Message: "Manually triggered ingestion run failed", Error: err})
 		}
 	}()
-	return true, nil
+	return runID, true, nil
 }
 
 // resolvePostLimit maps 0 (unset) to IG_MEDIA_LIMIT and validates any
 // caller-supplied override.
 func (s *Service) resolvePostLimit(postLimit int) (int, error) {
 	if postLimit == 0 {
-		return s.cfg.Instagram.MediaLimit, nil
+		return s.cfg().Instagram.MediaLimit, nil
 	}
 	if postLimit < 0 {
 		return 0, ErrInvalidPostLimit
@@ -167,14 +181,29 @@ func (s *Service) WaitIdle(ctx context.Context) {
 
 // run is the unlocked body of a run. Every caller must already hold s.running.
 func (s *Service) run(ctx context.Context, postLimit int) (*RunSummary, error) {
-	logger := s.logger.SetContext("service.ingestion.run", logging.SetContextOptions{Silent: true})
-
-	runID, err := s.ingestionRunRepo.Create(ctx, SourceKindInstagram)
+	runID, err := s.openRun(ctx)
 	if err != nil {
-		logger.Error(logging.Meta{Message: "Failed to open ingestion run", Error: err})
+		s.logger.SetContext("service.ingestion.run", logging.SetContextOptions{Silent: true}).
+			Error(logging.Meta{Message: "Failed to open ingestion run", Error: err})
 		return nil, err
 	}
-	logger = logger.With("run_id", runID)
+	return s.runWithID(ctx, runID, postLimit)
+}
+
+// openRun opens the ingestion_runs row. Every caller must already hold s.running.
+func (s *Service) openRun(ctx context.Context) (int64, error) {
+	runID, err := s.ingestionRunRepo.Create(ctx, SourceKindInstagram)
+	if err != nil {
+		return 0, err
+	}
+	s.currentRunID.Store(runID)
+	return runID, nil
+}
+
+// runWithID is the body of a run, against an already-open ingestion_runs row.
+func (s *Service) runWithID(ctx context.Context, runID int64, postLimit int) (*RunSummary, error) {
+	logger := s.logger.SetContext("service.ingestion.run", logging.SetContextOptions{Silent: true}).
+		With("run_id", runID).With("step", "ingestion")
 
 	sources, err := s.igSourceRepo.ListActive(ctx)
 	if err != nil {
@@ -231,7 +260,7 @@ func (s *Service) processSources(
 		wg        sync.WaitGroup
 		fatalOnce sync.Once
 		fatalErr  error
-		semaphore = make(chan struct{}, s.cfg.IngestionCron.WorkerConcurrency)
+		semaphore = make(chan struct{}, s.cfg().IngestionCron.WorkerConcurrency)
 	)
 
 	for _, source := range sources {
@@ -540,3 +569,7 @@ func optional(value string) *string {
 	}
 	return &value
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (s *Service) cfg() *config.Configurations { return s.src.Get() }

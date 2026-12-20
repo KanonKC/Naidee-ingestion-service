@@ -26,13 +26,14 @@ import (
 // extracted yet" — so a future Eventpop or Zipevent ingester that lands rows in
 // the same shape works here for free.
 type Service struct {
-	cfg               *config.Configurations
+	src               config.Source
 	igRawPostRepo     IgRawPostRepository
 	eventRepo         EventRepository
 	venueRepo         VenueRepository
 	processingRunRepo ProcessingRunRepository
 	batchClient       claude.BatchClient
 	geocoder          geocode.Geocoder
+	callLog           CallLogRepository
 	logger            *logging.TLogger
 
 	// running guards against a run overlapping the next cron tick. A batch can
@@ -52,7 +53,7 @@ type Service struct {
 }
 
 func NewService(
-	cfg *config.Configurations,
+	cfg config.Source,
 	igRawPostRepo IgRawPostRepository,
 	eventRepo EventRepository,
 	venueRepo VenueRepository,
@@ -61,7 +62,7 @@ func NewService(
 	geocoder geocode.Geocoder,
 ) *Service {
 	return &Service{
-		cfg:               cfg,
+		src:               cfg,
 		igRawPostRepo:     igRawPostRepo,
 		eventRepo:         eventRepo,
 		venueRepo:         venueRepo,
@@ -87,7 +88,7 @@ func (s *Service) Run(ctx context.Context) (*RunSummary, error) {
 		s.running.Store(false)
 	}()
 
-	return s.run(ctx, s.cfg.LLM.PostLimit)
+	return s.run(ctx, s.cfg().LLM.PostLimit)
 }
 
 // ErrInvalidLimit is returned by TriggerAsync when the caller-supplied limit
@@ -113,7 +114,7 @@ func (s *Service) TriggerAsync(ctx context.Context, limit int) (runID int64, sta
 	logger := s.logger.SetContext("service.processing.triggerAsync", logging.SetContextOptions{Silent: true})
 
 	if limit == 0 {
-		limit = s.cfg.LLM.PostLimit
+		limit = s.cfg().LLM.PostLimit
 	} else if limit < 0 || limit > config.MaxBatchRequests {
 		return 0, false, ErrInvalidLimit
 	}
@@ -193,7 +194,7 @@ func (s *Service) run(ctx context.Context, limit int) (*RunSummary, error) {
 // batched, and the second most expensive part (geocoding) is capped at one
 // call per second, so there is nothing here that concurrency would speed up.
 func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSummary, error) {
-	logger := s.logger.SetContext("service.processing.run", logging.SetContextOptions{Silent: true}).With("run_id", runID)
+	logger := s.logger.SetContext("service.processing.run", logging.SetContextOptions{Silent: true}).With("run_id", runID).With("step", "processing")
 
 	counters := &runCounters{}
 
@@ -260,6 +261,7 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 	}
 
 	s.applyResults(ctx, logger, posts, results, counters)
+	s.recordCalls(ctx, logger, runID, batchID, posts, results)
 
 	summary := s.finishRun(ctx, logger, runID, &batchID, processingrun.StatusCompleted, counters, nil)
 	logger.Info(logging.Meta{
@@ -281,9 +283,9 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 // no post from this batch gets marked processed, so the next run resubmits
 // them. That costs a second batch but never loses a post.
 func (s *Service) pollUntilEnded(ctx context.Context, logger *logging.TLogger, batchID string) error {
-	deadline := time.Now().Add(s.cfg.LLM.PollTimeout)
+	deadline := time.Now().Add(s.cfg().LLM.PollTimeout)
 
-	ticker := time.NewTicker(s.cfg.LLM.PollInterval)
+	ticker := time.NewTicker(s.cfg().LLM.PollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -297,7 +299,7 @@ func (s *Service) pollUntilEnded(ctx context.Context, logger *logging.TLogger, b
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("batch %s did not end within %s", batchID, s.cfg.LLM.PollTimeout)
+			return fmt.Errorf("batch %s did not end within %s", batchID, s.cfg().LLM.PollTimeout)
 		}
 
 		select {
@@ -468,3 +470,7 @@ func (s *Service) finishRun(
 		EventsGeocoded: counters.eventsGeocoded,
 	}
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (s *Service) cfg() *config.Configurations { return s.src.Get() }

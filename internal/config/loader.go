@@ -29,6 +29,48 @@ func Load() (*Configurations, error) {
 	return cfg, nil
 }
 
+// LoadEnv reads the environment and checks only what is needed to reach the
+// database. Everything else may still come from app_configs: call Validate on
+// the merged result (Runtime.Reload does) before booting the jobs.
+func LoadEnv() (*Configurations, error) {
+	cfg, err := parse()
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.validateBootstrap(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (c *Configurations) validateBootstrap() error {
+	var problems []string
+	if c.DatabaseURL == "" {
+		problems = append(problems, "DATABASE_URL is required")
+	}
+	if c.Port < 1 || c.Port > 65535 {
+		problems = append(problems, fmt.Sprintf("PORT must be between 1 and 65535, got %d", c.Port))
+	}
+	if c.Admin.APIKey != "" && len(c.Admin.APIKey) < 32 {
+		problems = append(problems, "ADMIN_API_KEY must be at least 32 characters (leave it empty to disable the manual trigger)")
+	}
+	if c.Admin.ConfigRefreshInterval < 5*time.Second {
+		problems = append(problems, "CONFIG_REFRESH_INTERVAL must be >= 5s")
+	}
+	if c.Admin.LLMLogRetentionDays < 0 {
+		problems = append(problems, "LLM_LOG_RETENTION_DAYS must be >= 0 (0 keeps everything)")
+	}
+	if c.Admin.ConfigEncryptionKey != "" {
+		if _, err := decodeKey(c.Admin.ConfigEncryptionKey); err != nil {
+			problems = append(problems, "CONFIG_ENCRYPTION_KEY "+err.Error())
+		}
+	}
+	return problemsToError(problems)
+}
+
+// Validate is the full boot check, run on the merged env + admin config.
+func (c *Configurations) Validate() error { return c.validate() }
+
 // parse reads every field from the environment.
 func parse() (*Configurations, error) {
 	// Missing .env is fine: in dev/prod the environment is injected by the runtime.
@@ -81,7 +123,10 @@ func parse() (*Configurations, error) {
 			GoogleChatWebhookURL: os.Getenv("GOOGLE_CHAT_WEBHOOK_URL"),
 		},
 		Admin: AdminConfigurations{
-			APIKey: os.Getenv("ADMIN_API_KEY"),
+			APIKey:                os.Getenv("ADMIN_API_KEY"),
+			ConfigEncryptionKey:   os.Getenv("CONFIG_ENCRYPTION_KEY"),
+			ConfigRefreshInterval: envDuration("CONFIG_REFRESH_INTERVAL", time.Minute),
+			LLMLogRetentionDays:   envInt("LLM_LOG_RETENTION_DAYS", 180),
 		},
 	}
 
