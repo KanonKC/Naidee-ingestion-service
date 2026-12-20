@@ -305,7 +305,7 @@ func newTestService(
 	batch claude.BatchClient,
 	geocoder geocode.Geocoder,
 ) *Service {
-	return NewService(testConfig(), postRepo, eventRepo, venueRepo, runRepo, batch, geocoder)
+	return NewService(testConfig(), postRepo, eventRepo, venueRepo, runRepo, batch, geocoder, nil)
 }
 
 func samplePost(id int64) igrawpost.UnprocessedPost {
