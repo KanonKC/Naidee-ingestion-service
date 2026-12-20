@@ -1,0 +1,38 @@
+package walking
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestEstimateWalk(t *testing.T) {
+	// BACC to BTS National Stadium is about 100 m in a straight line.
+	w := EstimateWalk(Point{13.7466, 100.5302}, Point{13.7466, 100.5293})
+	if w.Minutes != 2 {
+		t.Errorf("want 2 min, got %d (%d m)", w.Minutes, w.Meters)
+	}
+}
+
+func TestOSRMWalks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/table/v1/foot/100.530200,13.746600;") {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"code":"Ok","durations":[[0,361,null]],"distances":[[0,480,null]]}`))
+	}))
+	defer srv.Close()
+
+	walks, err := NewOSRM(srv.URL+"/").Walks(context.Background(), Point{13.7466, 100.5302}, []Point{{13.75, 100.53}, {13.6, 100.4}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if walks[0].Minutes != 7 || walks[0].Meters != 480 {
+		t.Errorf("got %+v", walks[0])
+	}
+	if walks[1].Minutes < 1000 {
+		t.Errorf("unreachable should be huge, got %+v", walks[1])
+	}
+}

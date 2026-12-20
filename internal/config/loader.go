@@ -62,6 +62,14 @@ func parse() (*Configurations, error) {
 			UserAgent:   os.Getenv("GEOCODE_USER_AGENT"),
 			MinInterval: envDuration("GEOCODE_MIN_INTERVAL", time.Second),
 		},
+		Transit: TransitConfigurations{
+			OverpassURL:            envString("TRANSIT_OVERPASS_URL", "https://overpass-api.de/api/interpreter"),
+			StationRefreshInterval: envDuration("TRANSIT_STATION_REFRESH_INTERVAL", 30*24*time.Hour),
+			OSRMBaseURL:            os.Getenv("OSRM_BASE_URL"),
+			MaxWalkMin:             envInt("TRANSIT_MAX_WALK_MIN", 30),
+			StationsPerVenue:       envInt("TRANSIT_STATIONS_PER_VENUE", 3),
+			VenueBatch:             envInt("TRANSIT_VENUE_BATCH", 500),
+		},
 
 		IngestionCron: IngestionCronConfigurations{
 			Schedule:          envString("CRON_SCHEDULE", "0 */6 * * *"),
@@ -171,6 +179,21 @@ func (c *Configurations) validate() error {
 	}
 	if c.Geocode.MinInterval < time.Second && strings.Contains(c.Geocode.BaseURL, "nominatim.openstreetmap.org") {
 		problems = append(problems, "GEOCODE_MIN_INTERVAL must be >= 1s against the public Nominatim instance")
+	}
+	if c.Transit.OverpassURL == "" {
+		problems = append(problems, "TRANSIT_OVERPASS_URL is required")
+	}
+	if c.Transit.StationRefreshInterval < time.Hour {
+		problems = append(problems, "TRANSIT_STATION_REFRESH_INTERVAL must be at least 1h (Overpass is a shared public service)")
+	}
+	if c.Transit.MaxWalkMin < 1 {
+		problems = append(problems, "TRANSIT_MAX_WALK_MIN must be positive")
+	}
+	if c.Transit.StationsPerVenue < 1 {
+		problems = append(problems, "TRANSIT_STATIONS_PER_VENUE must be positive")
+	}
+	if c.Transit.VenueBatch < 1 {
+		problems = append(problems, "TRANSIT_VENUE_BATCH must be positive")
 	}
 	if c.FilterCron.Schedule == "" {
 		problems = append(problems, "FILTER_CRON_SCHEDULE is required")

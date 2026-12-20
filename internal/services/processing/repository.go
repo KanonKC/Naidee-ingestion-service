@@ -7,6 +7,7 @@ import (
 	"event/ingestion-service/internal/repositories/igrawpost"
 	"event/ingestion-service/internal/repositories/processingrun"
 	"event/ingestion-service/internal/repositories/venue"
+	"event/ingestion-service/internal/services/transit"
 )
 
 // The repository layer is made of concrete structs, as in blaze-backend. These
@@ -34,4 +35,10 @@ type ProcessingRunRepository interface {
 	SetBatch(ctx context.Context, id int64, batchID string, postsSubmitted int) error
 	Finish(ctx context.Context, request processingrun.FinishProcessingRun) error
 	Get(ctx context.Context, id int64) (*processingrun.ProcessingRun, error)
+}
+
+// TransitTagger matches venues to nearby BTS/MRT stations. It runs as the
+// last step of every processing run, right after new venues were geocoded.
+type TransitTagger interface {
+	TagPending(ctx context.Context) (*transit.Summary, error)
 }
