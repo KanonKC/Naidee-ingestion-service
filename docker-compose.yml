@@ -1,0 +1,40 @@
+services:
+  app:
+    build: .
+    container_name: naidee-ingestion-service
+    restart: always
+    ports:
+      - "${PORT:-8082}:8082"
+    # Every setting in .env.example is read from .env (Jenkins writes it from the
+    # naidee-ingestion-service-prod credential). The two below are pinned so the
+    # container always listens where the port mapping and HEALTHCHECK expect.
+    env_file:
+      - .env
+    environment:
+      - PORT=8082
+      - HTTP_BIND_ADDRESS=0.0.0.0
+    networks:
+      - naidee-network
+
+  # Optional self-hosted OSRM (foot profile) for BTS/MRT walking times.
+  # Off by default. Turn it on with COMPOSE_PROFILES=osrm in .env, and set
+  # OSRM_BASE_URL=http://osrm:5000. Skip it if OSRM already runs elsewhere on
+  # the same network. OSRM_DATA_DIR must already hold the extracted,
+  # partitioned and customized <name>.osrm* files (see README "Deploy").
+  osrm:
+    image: ${OSRM_IMAGE:-ghcr.io/project-osrm/osrm-backend:latest}
+    profiles: ["osrm"]
+    restart: always
+    command: osrm-routed --algorithm mld /data/${OSRM_DATA_FILE:-bangkok.osrm}
+    volumes:
+      - ${OSRM_DATA_DIR:-~/osrm}:/data:ro
+    networks:
+      - naidee-network
+
+# Shared with Core-Service so it can reach this service at
+# http://naidee-ingestion-service:8082 and so OSRM is reachable at http://osrm:5000.
+# Created by the Jenkinsfile if it does not exist yet.
+networks:
+  naidee-network:
+    name: ${DOCKER_NETWORK:-naidee-network}
+    external: true
