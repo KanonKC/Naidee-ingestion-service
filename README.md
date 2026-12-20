@@ -30,6 +30,15 @@ This exists to keep the expensive prompt off posts that were never events. Witho
 4. Upsert `events`, `venues`
 5. Stamp `ig_raw_posts.processed_at`
 6. Record the outcome in `processing_runs`
+7. Tag venues with nearby BTS/MRT stations (see below)
+
+**Transit tagging** — the last step of every processing run, and the data behind the "near BTS/MRT" filter:
+
+1. If `transit_stations` is empty or older than `TRANSIT_STATION_REFRESH_INTERVAL` (30 days by default), pull every Bangkok urban rail line from OpenStreetMap via Overpass (BTS, MRT, Gold, Yellow, Pink, Airport Rail Link, SRT Red) and replace the table. An answer with fewer than 100 stations is treated as broken and the stored list is kept. A refresh clears every `venues.transit_tagged_at`, so all venues are re-matched.
+2. For up to `TRANSIT_VENUE_BATCH` venues with a pin and `transit_tagged_at IS NULL`, store the `TRANSIT_STATIONS_PER_VENUE` closest stations within `TRANSIT_MAX_WALK_MIN` in `venue_transit`, then stamp `transit_tagged_at`. A fresh deploy has every venue at NULL, so the first runs are the backfill.
+3. Walking time comes from a self-hosted OSRM (foot profile) when `OSRM_BASE_URL` is set. Without it, it is estimated as straight-line distance x 1.3 at 80 m/min. If OSRM fails, the pass stops and the remaining venues are retried next run.
+
+Failures here never fail the processing run. Core-Service decides what "near" means (`NEAR_TRANSIT_WALK_MIN`, 10 minutes).
 
 **Neither filter nor processing knows Instagram exists.** Their entire view of the world is "there are rows in `ig_raw_posts` waiting on me". If a future Eventpop or Zipevent ingester lands rows in the same shape, processing picks them up with no code change at all — that's why the two stay decoupled through the `ig_raw_posts` table even while living in the same process.
 
@@ -54,16 +63,20 @@ internal/providers/instagram/          Business Discovery client + error classif
 internal/providers/googlechat/         fatal-error alerting webhook
 internal/providers/claude/             Message Batches clients: the extraction one and the filter gate, prompts, response decoding
 internal/providers/geocode/            Nominatim client with the mandatory rate limit
+internal/providers/overpass/           Overpass client: Bangkok rail stations from OpenStreetMap
+internal/providers/walking/            walking time: OSRM /table, or the straight-line estimate
 internal/repositories/igsource/        ig_sources queries
 internal/repositories/igrawpost/       ig_raw_posts — Upsert (ingestion) + ListUnfiltered/SetIsEvent (filter) + ListUnprocessed/MarkProcessed (processing), same table
 internal/repositories/ingestionrun/    ingestion_runs audit log
 internal/repositories/event/           events upsert
 internal/repositories/venue/           venues lookup and insert
+internal/repositories/transit/         transit_stations, venue_transit, venues.transit_tagged_at
 internal/repositories/filterrun/       filter_runs audit log
 internal/repositories/processingrun/   processing_runs audit log
 internal/services/ingestion/           the ingestion orchestrator: worker pool, retries, counters
 internal/services/filter/              the filter orchestrator: batch, poll, write is_event
-internal/services/processing/          the processing orchestrator: batch, poll, apply, venues
+internal/services/processing/          the processing orchestrator: batch, poll, apply, venues, then transit tagging
+internal/services/transit/             station refresh + venue-to-station matching
 internal/services/system/              health check
 internal/controllers/middleware.go     AuthenticateAdmin — one x-api-key check for every admin route
 internal/controllers/system/           GET /health
@@ -123,6 +136,12 @@ Everything comes from one environment and is validated at startup — a missing 
 | `GEOCODE_MIN_INTERVAL` | `1s` | |
 | `FILTER_CRON_SCHEDULE` | `*/20 * * * *` | filter cron, every 20 minutes — the gate everything else queues behind |
 | `FILTER_RUN_ON_STARTUP` | `false` | trigger filter immediately on boot |
+| `TRANSIT_OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | station list source; User-Agent is `GEOCODE_USER_AGENT` |
+| `TRANSIT_STATION_REFRESH_INTERVAL` | `720h` | how old the station list may get before the next processing run pulls it again |
+| `OSRM_BASE_URL` | `http://osrm:5000` | optional; self-hosted OSRM, foot profile. Empty = straight-line estimate |
+| `TRANSIT_MAX_WALK_MIN` | `30` | stations further than this walk are not stored |
+| `TRANSIT_STATIONS_PER_VENUE` | `3` | closest stations kept per venue |
+| `TRANSIT_VENUE_BATCH` | `500` | venues tagged per processing run |
 | `PROCESSING_CRON_SCHEDULE` | `*/30 * * * *` | processing cron, every 30 minutes — independent of `CRON_SCHEDULE` |
 | `PROCESSING_RUN_ON_STARTUP` | `false` | trigger processing immediately on boot |
 | `ADMIN_API_KEY` | | optional; empty disables every admin route. Min 32 chars |

@@ -18,6 +18,7 @@ type Configurations struct {
 	LLM       LLMConfigurations
 	Filter    FilterConfigurations
 	Geocode   GeocodeConfigurations
+	Transit   TransitConfigurations
 
 	IngestionCron  IngestionCronConfigurations
 	FilterCron     FilterCronConfigurations
@@ -112,6 +113,32 @@ type GeocodeConfigurations struct {
 	// MinInterval is the client-side rate limit. The public instance allows one
 	// request per second and blocks IPs that go faster.
 	MinInterval time.Duration
+}
+
+// TransitConfigurations drives the BTS/MRT station tagging that runs at the end
+// of every processing run: station list from OpenStreetMap (Overpass), walking
+// times from OSRM when configured, and how many stations to keep per venue.
+type TransitConfigurations struct {
+	// OverpassURL is the Overpass API interpreter endpoint the station list is
+	// pulled from. The User-Agent is GEOCODE_USER_AGENT: same OSM etiquette.
+	OverpassURL string
+	// StationRefreshInterval is how old the station list may get before the
+	// next processing run pulls it again. Monthly by default: new lines open
+	// a few times a year, and Overpass is a shared public service.
+	StationRefreshInterval time.Duration
+	// OSRMBaseURL is a self-hosted OSRM with the foot profile, e.g.
+	// http://osrm:5000. Optional: empty means walking time is estimated as
+	// straight-line distance x 1.3 at 80 m per minute.
+	OSRMBaseURL string
+	// MaxWalkMin is the furthest a station may be and still be stored in
+	// venue_transit. Wider than the 10-minute "near" filter on purpose, so the
+	// Day Trip planner can still use the walk to a station 20 minutes away.
+	MaxWalkMin int
+	// StationsPerVenue is how many of the closest stations are kept per venue.
+	StationsPerVenue int
+	// VenueBatch caps how many venues one processing run tags, so the first
+	// backfill cannot hold a run open for long.
+	VenueBatch int
 }
 
 // IngestionCronConfigurations drives the ingestion job's schedule — pulling
