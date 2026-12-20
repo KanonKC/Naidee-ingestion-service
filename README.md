@@ -42,6 +42,29 @@ Failures here never fail the processing run. Core-Service decides what "near" me
 
 **Neither filter nor processing knows Instagram exists.** Their entire view of the world is "there are rows in `ig_raw_posts` waiting on me". If a future Eventpop or Zipevent ingester lands rows in the same shape, processing picks them up with no code change at all — that's why the two stay decoupled through the `ig_raw_posts` table even while living in the same process.
 
+## Deploy
+
+Same flow as Core-Service: Jenkins (`Jenkinsfile`, agent `stargaze-builder`) copies the secret file credential **`naidee-ingestion-service-prod`** to `.env`, makes sure the shared docker network exists, runs `docker compose up -d --build`, then waits for the container's `/health` check to turn healthy. No migration step: Core-Service owns the schema, so deploy Core-Service first.
+
+The credential holds the whole `.env.example`, filled in. The ones that matter most in production:
+
+| Variable | Notes |
+|---|---|
+| `DATABASE_URL` | Write-capable role. Not `localhost`: inside docker that is the container itself. |
+| `IG_ACCESS_TOKEN`, `IG_USER_ID` | Instagram Graph API. |
+| `ANTHROPIC_API_KEY` | Filter (when `FILTER_PROVIDER=claude`) and processing. |
+| `FILTER_PROVIDER`, `TYPESAFE_API_KEY` | `TYPESAFE_API_KEY` only when `FILTER_PROVIDER=jev`. |
+| `ADMIN_API_KEY` | 32+ chars. Core-Service's `INGESTION_ADMIN_API_KEY` must equal it. Empty = no admin routes. |
+| `CONFIG_ENCRYPTION_KEY` | Same value as Core-Service's (admin config store). |
+| `GEOCODE_USER_AGENT` | Real contact, Nominatim blocks anonymous clients. |
+| `OSRM_BASE_URL` | `http://osrm:5000` when OSRM is on the same network. Empty = straight-line estimate. |
+| `DOCKER_NETWORK` | Default `naidee-network`. Core-Service reaches this service at `http://naidee-ingestion-service:8082` when it is on the same network. |
+| `PORT` | Host port only; the container always listens on 8082. |
+
+### Optional OSRM
+
+`docker-compose.yml` has an `osrm` service behind the `osrm` profile. Set `COMPOSE_PROFILES=osrm` in the credential to start it next to the app, with `OSRM_DATA_DIR` (absolute path is safest: `~` is the Jenkins agent user's home) holding the prepared `OSRM_DATA_FILE` (default `bangkok.osrm`, built with `osrm-extract -p /opt/foot.lua`, `osrm-partition`, `osrm-customize`). Leave the profile empty if OSRM already runs on the network as `osrm`.
+
 ## Schema ownership
 
 This service **does not migrate the database**. Every table it touches is owned by [Core-Service](../Core-Service), which runs the Prisma migrations. Start Core-Service's `prisma migrate deploy` before booting this service.
