@@ -18,6 +18,8 @@ import (
 	"event/ingestion-service/internal/providers/geocode"
 	"event/ingestion-service/internal/providers/googlechat"
 	"event/ingestion-service/internal/providers/instagram"
+	"event/ingestion-service/internal/providers/overpass"
+	"event/ingestion-service/internal/providers/walking"
 	"event/ingestion-service/internal/repositories/event"
 	"event/ingestion-service/internal/repositories/filterrun"
 	"event/ingestion-service/internal/repositories/igrawpost"
@@ -26,12 +28,14 @@ import (
 	"event/ingestion-service/internal/repositories/llmcall"
 	"event/ingestion-service/internal/repositories/pipelinerun"
 	"event/ingestion-service/internal/repositories/processingrun"
+	transitrepository "event/ingestion-service/internal/repositories/transit"
 	"event/ingestion-service/internal/repositories/venue"
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/pipeline"
 	"event/ingestion-service/internal/services/processing"
 	systemservice "event/ingestion-service/internal/services/system"
+	transitservice "event/ingestion-service/internal/services/transit"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -69,6 +73,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	claudeProvider := claude.New(cfg)
 	claudeFilterProvider := claude.NewFilter(cfg)
 	geocodeProvider := geocode.New(cfg)
+	overpassProvider := overpass.New(cfg)
+	walkingRouter := walking.New(cfg.Get())
 
 	// Repository Layer
 	igSourceRepository := igsource.NewRepository(db)
@@ -80,6 +86,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	filterRunRepository := filterrun.NewRepository(db)
 	llmCallRepository := llmcall.NewRepository(db)
 	pipelineRunRepository := pipelinerun.NewRepository(db)
+	transitRepository := transitrepository.NewRepository(db)
 
 	// Service Layer
 	systemSvc := systemservice.NewService(db)
@@ -97,6 +104,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		filterRunRepository,
 		claudeFilterProvider,
 	)
+	transitService := transitservice.NewService(cfg, transitRepository, overpassProvider, walkingRouter)
 	processingService := processing.NewService(
 		cfg,
 		igRawPostRepository,
@@ -105,6 +113,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		processingRunRepository,
 		claudeProvider,
 		geocodeProvider,
+		transitService,
 	)
 
 	filterService.SetCallLog(llmCallRepository)

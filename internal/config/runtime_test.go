@@ -23,6 +23,7 @@ func validBase() *Configurations {
 		IngestionCron:  IngestionCronConfigurations{Schedule: "0 */6 * * *", WorkerConcurrency: 3},
 		FilterCron:     FilterCronConfigurations{Schedule: "*/20 * * * *"},
 		ProcessingCron: ProcessingCronConfigurations{Schedule: "*/30 * * * *"},
+		Transit:        TransitConfigurations{OverpassURL: "https://overpass-api.de/api/interpreter", StationRefreshInterval: 720 * time.Hour, MaxWalkMin: 30, StationsPerVenue: 3, VenueBatch: 200},
 	}
 }
 

@@ -34,6 +34,7 @@ type Service struct {
 	batchClient       claude.BatchClient
 	geocoder          geocode.Geocoder
 	callLog           CallLogRepository
+	transitTagger     TransitTagger
 	logger            *logging.TLogger
 
 	// running guards against a run overlapping the next cron tick. A batch can
@@ -60,6 +61,7 @@ func NewService(
 	processingRunRepo ProcessingRunRepository,
 	batchClient claude.BatchClient,
 	geocoder geocode.Geocoder,
+	transitTagger TransitTagger,
 ) *Service {
 	return &Service{
 		src:               cfg,
@@ -69,6 +71,7 @@ func NewService(
 		processingRunRepo: processingRunRepo,
 		batchClient:       batchClient,
 		geocoder:          geocoder,
+		transitTagger:     transitTagger,
 		logger:            logging.New(logging.LayerService),
 	}
 }
@@ -210,6 +213,9 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 	// reason to submit an empty batch.
 	if len(posts) == 0 {
 		logger.Info(logging.Meta{Message: "processing run finished", Data: map[string]any{"status": processingrun.StatusCompleted, "posts_pending": 0}})
+		// Still worth a tagging pass: the backfill, a station refresh, or a
+		// venue an admin moved all queue work without any new post.
+		s.tagTransit(ctx, logger)
 		return s.finishRun(ctx, logger, runID, nil, processingrun.StatusCompleted, counters, nil), nil
 	}
 
@@ -262,6 +268,7 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 
 	s.applyResults(ctx, logger, posts, results, counters)
 	s.recordCalls(ctx, logger, runID, batchID, posts, results)
+	s.tagTransit(ctx, logger)
 
 	summary := s.finishRun(ctx, logger, runID, &batchID, processingrun.StatusCompleted, counters, nil)
 	logger.Info(logging.Meta{
@@ -425,6 +432,17 @@ func (s *Service) applyResult(
 	}
 
 	return s.igRawPostRepo.MarkProcessed(ctx, result.RawPostID)
+}
+
+// tagTransit runs the BTS/MRT station tagging step. It never fails the run:
+// events have already landed, and untagged venues are simply retried next run.
+func (s *Service) tagTransit(ctx context.Context, logger *logging.TLogger) {
+	if s.transitTagger == nil {
+		return
+	}
+	if _, err := s.transitTagger.TagPending(ctx); err != nil {
+		logger.Warn(logging.Meta{Message: "transit tagging failed", Error: err})
+	}
 }
 
 // finishRun closes out the processing_runs row and builds the summary.

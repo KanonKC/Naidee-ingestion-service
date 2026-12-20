@@ -233,6 +233,7 @@ func newTestController(t *testing.T, batch claude.BatchClient) *Controller {
 		newStubRunRepo(),
 		batch,
 		&stubGeocoder{},
+		nil,
 	)
 	return NewController(context.Background(), testConfig(), service)
 }
