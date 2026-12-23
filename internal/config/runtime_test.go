@@ -19,6 +19,7 @@ func validBase() *Configurations {
 			FilterModel: "claude-haiku-4-5", FilterMaxTokens: 50, FilterPostLimit: 20000,
 			PollInterval: 30 * time.Second, PollTimeout: 2 * time.Hour,
 		},
+		Filter:         FilterConfigurations{Provider: FilterProviderClaude},
 		Geocode:        GeocodeConfigurations{BaseURL: "https://nominatim.openstreetmap.org", UserAgent: "naidee", MinInterval: time.Second},
 		IngestionCron:  IngestionCronConfigurations{Schedule: "0 */6 * * *", WorkerConcurrency: 3},
 		FilterCron:     FilterCronConfigurations{Schedule: "*/20 * * * *"},
