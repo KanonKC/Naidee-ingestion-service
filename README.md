@@ -59,7 +59,20 @@ The credential holds the whole `.env.example`, filled in. The ones that matter m
 | `GEOCODE_USER_AGENT` | Real contact, Nominatim blocks anonymous clients. |
 | `OSRM_BASE_URL` | `http://osrm:5000` when OSRM is on the same network. Empty = straight-line estimate. |
 | `DOCKER_NETWORK` | Default `naidee-network`. Core-Service reaches this service at `http://naidee-ingestion-service:8082` when it is on the same network. |
-| `PORT` | Host port only; the container always listens on 8082. |
+| `PORT` | Ignored in docker: compose pins the container to 8082 and publishes no host port. |
+
+### Internal only
+
+The container publishes no port on the host and must not get a Cloudflare tunnel route. Only containers on `naidee-network` can reach it, which in practice means Core-Service at `http://naidee-ingestion-service:8082`. `/health` is checked from inside the container (Dockerfile `HEALTHCHECK`), and Jenkins reads that status with `docker inspect`.
+
+To call it by hand on the server, go through the container:
+
+```bash
+docker exec naidee-ingestion-service wget -qO- http://127.0.0.1:8082/health
+docker exec naidee-ingestion-service sh -c 'wget -qO- --header "x-api-key: $ADMIN_API_KEY" --post-data "" http://127.0.0.1:8082/api/v1/admin/ingestion/trigger'
+```
+
+The `http://localhost:8082` examples below and in `bruno/` are for running the service locally with `start.sh`.
 
 ### Optional OSRM
 

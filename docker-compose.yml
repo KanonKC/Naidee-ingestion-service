@@ -3,11 +3,13 @@ services:
     build: .
     container_name: naidee-ingestion-service
     restart: always
-    ports:
-      - "${PORT:-8082}:8082"
+    # Internal only: reachable by containers on naidee-network (Core-Service), never
+    # published on the host. Do not add "ports" here or a Cloudflare tunnel route.
+    expose:
+      - "8082"
     # Every setting in .env.example is read from .env (Jenkins writes it from the
     # naidee-ingestion-service-prod credential). The two below are pinned so the
-    # container always listens where the port mapping and HEALTHCHECK expect.
+    # container always listens where Core-Service and HEALTHCHECK expect.
     env_file:
       - .env
     environment:
