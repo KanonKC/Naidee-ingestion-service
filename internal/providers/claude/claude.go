@@ -35,17 +35,15 @@ var dateTimeLayouts = []string{
 // Claude is the Message Batches client. Batch is the right surface here: this
 // is a cron job with nobody waiting on it, and batching halves the token bill.
 type Claude struct {
-	cfg    *config.Configurations
-	client anthropic.Client
+	src    config.Source
 	logger *logging.TLogger
 }
 
 var _ BatchClient = (*Claude)(nil)
 
-func New(cfg *config.Configurations) *Claude {
+func New(cfg config.Source) *Claude {
 	return &Claude{
-		cfg:    cfg,
-		client: anthropic.NewClient(option.WithAPIKey(cfg.LLM.APIKey)),
+		src:    cfg,
 		logger: logging.New(logging.LayerProvider),
 	}
 }
@@ -67,8 +65,8 @@ func (p *Claude) Submit(ctx context.Context, reqs []ExtractionRequest) (string, 
 		requests = append(requests, anthropic.MessageBatchNewParamsRequest{
 			CustomID: strconv.FormatInt(req.RawPostID, 10),
 			Params: anthropic.MessageBatchNewParamsRequestParams{
-				Model:     anthropic.Model(p.cfg.LLM.Model),
-				MaxTokens: p.cfg.LLM.MaxTokens,
+				Model:     anthropic.Model(p.cfg().LLM.Model),
+				MaxTokens: p.cfg().LLM.MaxTokens,
 				System: []anthropic.TextBlockParam{{
 					Text: systemPrompt,
 					// The system prompt is byte-identical for every request in
@@ -85,7 +83,7 @@ func (p *Claude) Submit(ctx context.Context, reqs []ExtractionRequest) (string, 
 		})
 	}
 
-	batch, err := p.client.Messages.Batches.New(ctx, anthropic.MessageBatchNewParams{Requests: requests})
+	batch, err := p.client().Messages.Batches.New(ctx, anthropic.MessageBatchNewParams{Requests: requests})
 	if err != nil {
 		logger.Error(logging.Meta{Message: "Failed to submit batch", Data: map[string]any{"requests": len(requests)}, Error: err})
 		return "", fmt.Errorf("submit message batch: %w", err)
@@ -98,7 +96,7 @@ func (p *Claude) Submit(ctx context.Context, reqs []ExtractionRequest) (string, 
 func (p *Claude) Poll(ctx context.Context, batchID string) (BatchStatus, error) {
 	logger := p.logger.SetContext("provider.claude.poll", logging.SetContextOptions{Silent: true})
 
-	batch, err := p.client.Messages.Batches.Get(ctx, batchID)
+	batch, err := p.client().Messages.Batches.Get(ctx, batchID)
 	if err != nil {
 		logger.Warn(logging.Meta{Message: "Failed to poll batch", Data: map[string]any{"batch_id": batchID}, Error: err})
 		return BatchStatus{}, fmt.Errorf("poll message batch %s: %w", batchID, err)
@@ -121,7 +119,7 @@ func (p *Claude) Poll(ctx context.Context, batchID string) (BatchStatus, error) 
 func (p *Claude) FetchResults(ctx context.Context, batchID string) ([]ExtractionResult, error) {
 	logger := p.logger.SetContext("provider.claude.fetchResults", logging.SetContextOptions{Silent: true})
 
-	stream := p.client.Messages.Batches.ResultsStreaming(ctx, batchID)
+	stream := p.client().Messages.Batches.ResultsStreaming(ctx, batchID)
 	defer stream.Close()
 
 	results := make([]ExtractionResult, 0)
@@ -140,7 +138,9 @@ func (p *Claude) FetchResults(ctx context.Context, batchID string) ([]Extraction
 			continue
 		}
 
-		results = append(results, decodeEntry(rawPostID, entry))
+		result := decodeEntry(rawPostID, entry)
+		result.Call = callInfo(entry)
+		results = append(results, result)
 	}
 	if err := stream.Err(); err != nil {
 		logger.Error(logging.Meta{Message: "Failed to read batch results", Data: map[string]any{"batch_id": batchID}, Error: err})
@@ -355,4 +355,15 @@ func truncate(value string, limit int) string {
 		return value
 	}
 	return value[:limit] + "…"
+}
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (p *Claude) cfg() *config.Configurations { return p.src.Get() }
+
+// client is built per call so a rotated ANTHROPIC_API_KEY takes effect on the
+// next request without a restart. Construction is cheap: no connection is held.
+func (p *Claude) client() *anthropic.Client {
+	c := anthropic.NewClient(option.WithAPIKey(p.cfg().LLM.APIKey))
+	return &c
 }

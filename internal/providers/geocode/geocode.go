@@ -47,7 +47,7 @@ type Geocoder interface {
 // enforced here rather than trusted to callers, because the penalty for
 // breaking either is an IP-level block that takes the whole service down.
 type Nominatim struct {
-	cfg    *config.Configurations
+	src    config.Source
 	client *http.Client
 	logger *logging.TLogger
 
@@ -59,9 +59,9 @@ type Nominatim struct {
 
 var _ Geocoder = (*Nominatim)(nil)
 
-func New(cfg *config.Configurations) *Nominatim {
+func New(cfg config.Source) *Nominatim {
 	return &Nominatim{
-		cfg:    cfg,
+		src:    cfg,
 		client: &http.Client{Timeout: requestTimeout},
 		logger: logging.New(logging.LayerProvider),
 	}
@@ -81,7 +81,7 @@ func (p *Nominatim) Geocode(ctx context.Context, address string) (*Coordinates, 
 	query.Set("limit", "1")
 	query.Set("countrycodes", countryCode)
 
-	endpoint := fmt.Sprintf("%s/search?%s", p.cfg.Geocode.BaseURL, query.Encode())
+	endpoint := fmt.Sprintf("%s/search?%s", p.cfg().Geocode.BaseURL, query.Encode())
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -89,7 +89,7 @@ func (p *Nominatim) Geocode(ctx context.Context, address string) (*Coordinates, 
 	}
 	// Nominatim rejects clients it cannot identify. Config validation already
 	// refuses to boot without this, so it is never empty here.
-	req.Header.Set("User-Agent", p.cfg.Geocode.UserAgent)
+	req.Header.Set("User-Agent", p.cfg().Geocode.UserAgent)
 	req.Header.Set("Accept", "application/json")
 
 	res, err := p.client.Do(req)
@@ -141,7 +141,7 @@ func (p *Nominatim) waitForSlot(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	wait := p.cfg.Geocode.MinInterval - time.Since(p.lastCall)
+	wait := p.cfg().Geocode.MinInterval - time.Since(p.lastCall)
 	if wait > 0 {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
@@ -156,3 +156,7 @@ func (p *Nominatim) waitForSlot(ctx context.Context) error {
 	p.lastCall = time.Now()
 	return nil
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (p *Nominatim) cfg() *config.Configurations { return p.src.Get() }

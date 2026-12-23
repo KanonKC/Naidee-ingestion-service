@@ -36,7 +36,7 @@ type Summary struct {
 // of every processing run: new venues have just been geocoded, so this is the
 // moment they become taggable.
 type Service struct {
-	cfg     *config.Configurations
+	src     config.Source
 	repo    Repository
 	source  overpass.StationSource
 	router  walking.Router
@@ -44,9 +44,9 @@ type Service struct {
 	nowFunc func() time.Time
 }
 
-func NewService(cfg *config.Configurations, repo Repository, source overpass.StationSource, router walking.Router) *Service {
+func NewService(cfg config.Source, repo Repository, source overpass.StationSource, router walking.Router) *Service {
 	return &Service{
-		cfg:     cfg,
+		src:     cfg,
 		repo:    repo,
 		source:  source,
 		router:  router,
@@ -82,7 +82,7 @@ func (s *Service) TagPending(ctx context.Context) (*Summary, error) {
 		return summary, nil
 	}
 
-	venues, err := s.repo.ListUntaggedVenues(ctx, s.cfg.Transit.VenueBatch)
+	venues, err := s.repo.ListUntaggedVenues(ctx, s.cfg().Transit.VenueBatch)
 	if err != nil {
 		return summary, err
 	}
@@ -119,7 +119,7 @@ func (s *Service) refreshIfStale(ctx context.Context, logger *logging.TLogger) (
 	if err != nil {
 		return false, err
 	}
-	if last != nil && s.nowFunc().Sub(*last) < s.cfg.Transit.StationRefreshInterval {
+	if last != nil && s.nowFunc().Sub(*last) < s.cfg().Transit.StationRefreshInterval {
 		return false, nil
 	}
 
@@ -147,7 +147,7 @@ func (s *Service) refreshIfStale(ctx context.Context, logger *logging.TLogger) (
 // nearestStations returns up to StationsPerVenue stations within MaxWalkMin,
 // closest walk first.
 func (s *Service) nearestStations(ctx context.Context, from walking.Point, stations []transit.Station) ([]transit.VenueStation, error) {
-	maxWalk := s.cfg.Transit.MaxWalkMin
+	maxWalk := s.cfg().Transit.MaxWalkMin
 	// A station further than this in a straight line cannot be walked within
 	// maxWalk at the estimate's own pace, so it is never a candidate.
 	maxStraight := float64(maxWalk) * walking.MetersPerMinute / walking.DetourFactor * 1.15
@@ -167,7 +167,7 @@ func (s *Service) nearestStations(ctx context.Context, from walking.Point, stati
 		return nil, nil
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].straight < candidates[j].straight })
-	if limit := s.cfg.Transit.StationsPerVenue * candidateFactor; len(candidates) > limit {
+	if limit := s.cfg().Transit.StationsPerVenue * candidateFactor; len(candidates) > limit {
 		candidates = candidates[:limit]
 	}
 
@@ -193,8 +193,10 @@ func (s *Service) nearestStations(ctx context.Context, from walking.Point, stati
 		}
 		return matches[i].DistanceM < matches[j].DistanceM
 	})
-	if len(matches) > s.cfg.Transit.StationsPerVenue {
-		matches = matches[:s.cfg.Transit.StationsPerVenue]
+	if len(matches) > s.cfg().Transit.StationsPerVenue {
+		matches = matches[:s.cfg().Transit.StationsPerVenue]
 	}
 	return matches, nil
 }
+
+func (s *Service) cfg() *config.Configurations { return s.src.Get() }

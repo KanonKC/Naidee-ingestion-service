@@ -51,16 +51,16 @@ type StationSource interface {
 
 // Client is the Overpass API client.
 type Client struct {
-	cfg    *config.Configurations
+	src    config.Source
 	client *http.Client
 	logger *logging.TLogger
 }
 
 var _ StationSource = (*Client)(nil)
 
-func New(cfg *config.Configurations) *Client {
+func New(cfg config.Source) *Client {
 	return &Client{
-		cfg:    cfg,
+		src:    cfg,
 		client: &http.Client{Timeout: requestTimeout},
 		logger: logging.New(logging.LayerProvider),
 	}
@@ -74,13 +74,13 @@ func (c *Client) FetchStations(ctx context.Context) ([]Station, error) {
 	form := url.Values{}
 	form.Set("data", stationQuery)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Transit.OverpassURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg().Transit.OverpassURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("build overpass request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// Same etiquette as Nominatim: identify ourselves.
-	req.Header.Set("User-Agent", c.cfg.Geocode.UserAgent)
+	req.Header.Set("User-Agent", c.cfg().Geocode.UserAgent)
 	req.Header.Set("Accept", "application/json")
 
 	res, err := c.client.Do(req)
@@ -100,3 +100,5 @@ func (c *Client) FetchStations(ctx context.Context) ([]Station, error) {
 
 	return ParseStations(body)
 }
+
+func (c *Client) cfg() *config.Configurations { return c.src.Get() }

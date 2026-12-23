@@ -23,10 +23,11 @@ import (
 // post was an ad. Its whole view of the world is "there are rows in ig_raw_posts
 // with is_event IS NULL" — it knows nothing about Instagram, events or venues.
 type Service struct {
-	cfg           *config.Configurations
+	src           config.Source
 	igRawPostRepo IgRawPostRepository
 	filterRunRepo FilterRunRepository
 	filterClient  claude.FilterClient
+	callLog       CallLogRepository
 	logger        *logging.TLogger
 
 	// running guards against a run overlapping the next cron tick, for the same
@@ -45,13 +46,13 @@ type Service struct {
 }
 
 func NewService(
-	cfg *config.Configurations,
+	cfg config.Source,
 	igRawPostRepo IgRawPostRepository,
 	filterRunRepo FilterRunRepository,
 	filterClient claude.FilterClient,
 ) *Service {
 	return &Service{
-		cfg:           cfg,
+		src:           cfg,
 		igRawPostRepo: igRawPostRepo,
 		filterRunRepo: filterRunRepo,
 		filterClient:  filterClient,
@@ -74,7 +75,7 @@ func (s *Service) Run(ctx context.Context) (*RunSummary, error) {
 		s.running.Store(false)
 	}()
 
-	return s.run(ctx, s.cfg.LLM.FilterPostLimit)
+	return s.run(ctx, s.cfg().LLM.FilterPostLimit)
 }
 
 // ErrInvalidLimit is returned by TriggerAsync when the caller-supplied limit
@@ -96,7 +97,7 @@ func (s *Service) TriggerAsync(ctx context.Context, limit int) (runID int64, sta
 	logger := s.logger.SetContext("service.filter.triggerAsync", logging.SetContextOptions{Silent: true})
 
 	if limit == 0 {
-		limit = s.cfg.LLM.FilterPostLimit
+		limit = s.cfg().LLM.FilterPostLimit
 	} else if limit < 0 || limit > config.MaxBatchRequests {
 		return 0, false, ErrInvalidLimit
 	}
@@ -169,7 +170,7 @@ func (s *Service) run(ctx context.Context, limit int) (*RunSummary, error) {
 
 // runWithID is the body of a run, against an already-open filter_runs row.
 func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSummary, error) {
-	logger := s.logger.SetContext("service.filter.run", logging.SetContextOptions{Silent: true}).With("run_id", runID)
+	logger := s.logger.SetContext("service.filter.run", logging.SetContextOptions{Silent: true}).With("run_id", runID).With("step", "filter")
 
 	counters := &runCounters{}
 
@@ -245,6 +246,7 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 	}
 
 	s.applyResults(ctx, logger, posts, results, counters)
+	s.recordCalls(ctx, logger, runID, batchID, posts, results)
 
 	summary := s.finishRun(ctx, logger, runID, &batchID, filterrun.StatusCompleted, counters, nil)
 	logger.Info(logging.Meta{
@@ -266,9 +268,9 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 // no post from this batch gets a verdict, so the next run resubmits them. That
 // costs a second batch but never loses a post.
 func (s *Service) pollUntilEnded(ctx context.Context, logger *logging.TLogger, batchID string) error {
-	deadline := time.Now().Add(s.cfg.LLM.PollTimeout)
+	deadline := time.Now().Add(s.cfg().LLM.PollTimeout)
 
-	ticker := time.NewTicker(s.cfg.LLM.PollInterval)
+	ticker := time.NewTicker(s.cfg().LLM.PollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -282,7 +284,7 @@ func (s *Service) pollUntilEnded(ctx context.Context, logger *logging.TLogger, b
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("filter batch %s did not end within %s", batchID, s.cfg.LLM.PollTimeout)
+			return fmt.Errorf("filter batch %s did not end within %s", batchID, s.cfg().LLM.PollTimeout)
 		}
 
 		select {
@@ -391,3 +393,7 @@ func (s *Service) finishRun(
 		EventsFound:    counters.eventsFound,
 	}
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (s *Service) cfg() *config.Configurations { return s.src.Get() }

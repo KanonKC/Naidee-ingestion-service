@@ -25,7 +25,7 @@ const (
 
 // Instagram is the Business Discovery client.
 type Instagram struct {
-	cfg    *config.Configurations
+	src    config.Source
 	client *http.Client
 	logger *logging.TLogger
 	// baseURL is the Graph API root. Overridden only by tests.
@@ -34,9 +34,9 @@ type Instagram struct {
 
 var _ Client = (*Instagram)(nil)
 
-func New(cfg *config.Configurations) *Instagram {
+func New(cfg config.Source) *Instagram {
 	return &Instagram{
-		cfg:     cfg,
+		src:     cfg,
 		client:  &http.Client{Timeout: requestTimeout},
 		logger:  logging.New(logging.LayerProvider),
 		baseURL: graphBaseURL,
@@ -56,7 +56,7 @@ func (p *Instagram) DiscoverMedia(ctx context.Context, username string, limit in
 	query := url.Values{}
 	query.Set("fields", fields)
 
-	endpoint := fmt.Sprintf("%s/%s/%s?%s", p.baseURL, p.cfg.Instagram.APIVersion, p.cfg.Instagram.UserID, query.Encode())
+	endpoint := fmt.Sprintf("%s/%s/%s?%s", p.baseURL, p.cfg().Instagram.APIVersion, p.cfg().Instagram.UserID, query.Encode())
 
 	body, status, err := p.do(ctx, endpoint)
 	if err != nil {
@@ -124,7 +124,7 @@ func (p *Instagram) DiscoverMedia(ctx context.Context, username string, limit in
 
 // VerifyToken hits /me?fields=id purely to prove the configured token works.
 func (p *Instagram) VerifyToken(ctx context.Context) error {
-	endpoint := fmt.Sprintf("%s/%s/me?fields=id", p.baseURL, p.cfg.Instagram.APIVersion)
+	endpoint := fmt.Sprintf("%s/%s/me?fields=id", p.baseURL, p.cfg().Instagram.APIVersion)
 
 	body, status, err := p.do(ctx, endpoint)
 	if err != nil {
@@ -152,7 +152,7 @@ func (p *Instagram) do(ctx context.Context, endpoint string) ([]byte, int, error
 	if err != nil {
 		return nil, 0, &APIError{Kind: ErrPermanent, Message: fmt.Sprintf("build request: %v", err), Err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+p.cfg.Instagram.AccessToken)
+	req.Header.Set("Authorization", "Bearer "+p.cfg().Instagram.AccessToken)
 	req.Header.Set("Accept", "application/json")
 
 	res, err := p.client.Do(req)
@@ -193,3 +193,7 @@ func decodeGraphError(body []byte, status int) *APIError {
 	}
 	return nil
 }
+
+// cfg is the configuration in force right now. Read it at the point of use:
+// admin-edited values can change between runs.
+func (p *Instagram) cfg() *config.Configurations { return p.src.Get() }

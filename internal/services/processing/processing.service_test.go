@@ -240,7 +240,7 @@ func TestRunFailsWhenPollTimesOut(t *testing.T) {
 	batch := &fakeBatchClient{neverEnds: true}
 
 	service := newTestService(postRepo, newFakeEventRepo(), newFakeVenueRepo(), runRepo, batch, &fakeGeocoder{})
-	service.cfg.LLM.PollTimeout = 10 * time.Millisecond
+	service.cfg().LLM.PollTimeout = 10 * time.Millisecond
 
 	summary, err := service.Run(context.Background())
 	if err == nil {
