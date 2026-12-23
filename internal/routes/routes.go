@@ -73,7 +73,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	googleChatProvider := googlechat.New(cfg)
 	claudeProvider := claude.New(cfg)
 	filterProvider := newFilterProvider(cfg)
-	logger.Info(logging.Meta{Message: "filter provider selected", Data: map[string]any{"provider": cfg.Filter.Provider}})
+	logger.Info(logging.Meta{Message: "filter provider selected", Data: map[string]any{"provider": cfg.Get().Filter.Provider}})
 	geocodeProvider := geocode.New(cfg)
 	overpassProvider := overpass.New(cfg)
 	walkingRouter := walking.New(cfg.Get())
@@ -198,9 +198,13 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 
 // newFilterProvider picks the is_event backend from FILTER_PROVIDER. Config
 // validation has already rejected any other value.
-func newFilterProvider(cfg *config.Configurations) claude.FilterClient {
-	if cfg.Filter.Provider == config.FilterProviderJEV {
-		return typesafe.NewFilter(cfg)
+//
+// The choice and the JEV settings are env only, so a boot-time snapshot is
+// enough for them. The Claude filter gets the live source itself: its model,
+// token cap and API key are admin-editable.
+func newFilterProvider(cfg config.Source) claude.FilterClient {
+	if snapshot := cfg.Get(); snapshot.Filter.Provider == config.FilterProviderJEV {
+		return typesafe.NewFilter(snapshot)
 	}
 	return claude.NewFilter(cfg)
 }
