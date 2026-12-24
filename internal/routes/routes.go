@@ -13,6 +13,7 @@ import (
 	processingcontroller "event/ingestion-service/internal/controllers/processing"
 	systemcontroller "event/ingestion-service/internal/controllers/system"
 	transitcontroller "event/ingestion-service/internal/controllers/transit"
+	walkingcontroller "event/ingestion-service/internal/controllers/walking"
 	"event/ingestion-service/internal/cron"
 	"event/ingestion-service/internal/logging"
 	"event/ingestion-service/internal/providers/claude"
@@ -33,6 +34,7 @@ import (
 	transitrepository "event/ingestion-service/internal/repositories/transit"
 	"event/ingestion-service/internal/repositories/transitrun"
 	"event/ingestion-service/internal/repositories/venue"
+	"event/ingestion-service/internal/repositories/walkingrun"
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/pipeline"
@@ -56,6 +58,7 @@ type App struct {
 	ProcessingService *processing.Service
 	PipelineService   *pipeline.Service
 	TransitService    *transitservice.Service
+	Recalculator      *transitservice.Recalculator
 	PipelineRunRepo   *pipelinerun.Repository
 	LLMCallRepo       *llmcall.Repository
 	Reloader          *configReloader
@@ -111,6 +114,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		filterProvider,
 	)
 	transitService := transitservice.NewService(cfg, transitRepository, transitRunRepository, overpassProvider, walkingRouter)
+	recalculator := transitservice.NewRecalculator(transitService, walkingrun.NewRepository(db))
 	processingService := processing.NewService(
 		cfg,
 		igRawPostRepository,
@@ -141,6 +145,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	filterCtrl := filtercontroller.NewController(ctx, cfg, filterService)
 	processingCtrl := processingcontroller.NewController(ctx, cfg, processingService)
 	transitCtrl := transitcontroller.NewController(ctx, cfg, transitService)
+	walkingCtrl := walkingcontroller.NewController(ctx, cfg, recalculator)
 	pipelineCtrl := pipelinecontroller.NewController(ctx, cfg, pipelineService, reloader)
 
 	// Routes — this service is write-side only. /health is for container
@@ -158,6 +163,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		mux.HandleFunc("GET /api/v1/admin/processing/runs/{id}", processingCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/transit/trigger", transitCtrl.TriggerRefresh)
 		mux.HandleFunc("GET /api/v1/admin/transit/runs/{id}", transitCtrl.GetRun)
+		mux.HandleFunc("POST /api/v1/admin/walking/trigger", walkingCtrl.Trigger)
+		mux.HandleFunc("GET /api/v1/admin/walking/runs/{id}", walkingCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/pipeline/run-all", pipelineCtrl.RunAll)
 		mux.HandleFunc("GET /api/v1/admin/pipeline/status", pipelineCtrl.Status)
 		mux.HandleFunc("GET /api/v1/admin/config/status", pipelineCtrl.ConfigStatus)
@@ -172,6 +179,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 			"GET /api/v1/admin/processing/runs/{id}",
 			"POST /api/v1/admin/transit/trigger",
 			"GET /api/v1/admin/transit/runs/{id}",
+			"POST /api/v1/admin/walking/trigger",
+			"GET /api/v1/admin/walking/runs/{id}",
 			"POST /api/v1/admin/pipeline/run-all",
 			"GET /api/v1/admin/pipeline/status",
 			"GET /api/v1/admin/config/status",
@@ -202,6 +211,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		ProcessingService: processingService,
 		PipelineService:   pipelineService,
 		TransitService:    transitService,
+		Recalculator:      recalculator,
 		PipelineRunRepo:   pipelineRunRepository,
 		LLMCallRepo:       llmCallRepository,
 		Reloader:          reloader,

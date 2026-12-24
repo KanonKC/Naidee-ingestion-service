@@ -59,6 +59,15 @@ func (l live) current() Router {
 	return Haversine{}
 }
 
+// Pin fixes a live Router to the engine in force now, for a job that must use
+// one method from start to end. Any other Router is already fixed.
+func Pin(r Router) Router {
+	if l, ok := r.(live); ok {
+		return l.current()
+	}
+	return r
+}
+
 func (l live) Name() string { return l.current().Name() }
 
 func (l live) Walks(ctx context.Context, from Point, to []Point) ([]Walk, error) {

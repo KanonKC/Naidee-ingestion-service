@@ -40,6 +40,8 @@ This exists to keep the expensive prompt off posts that were never events. Witho
 
 The station list can also be pulled on demand, whatever its age, with `POST /api/v1/admin/transit/trigger`. That is a separate job, recorded in `transit_runs`: no cron and no Run all starts it. It replaces the list and queues every venue; the re-matching itself still happens in the processing runs that follow (`TRANSIT_VENUE_BATCH` venues each), and venues keep their current stations until then.
 
+Walking times can be recomputed for every venue at once, matched before or not, with `POST /api/v1/admin/walking/trigger`, for instance after turning OSRM on. It is also a separate job, recorded in `walking_runs`, and works through the venues in batches of `TRANSIT_VENUE_BATCH`. A venue that fails keeps its previous values; three failures in a row stop the run.
+
 Failures here never fail the processing run. Core-Service decides what "near" means (`NEAR_TRANSIT_WALK_MIN`, 10 minutes).
 
 **Neither filter nor processing knows Instagram exists.** Their entire view of the world is "there are rows in `ig_raw_posts` waiting on me". If a future Eventpop or Zipevent ingester lands rows in the same shape, processing picks them up with no code change at all — that's why the two stay decoupled through the `ig_raw_posts` table even while living in the same process.
@@ -109,13 +111,14 @@ internal/repositories/ingestionrun/    ingestion_runs audit log
 internal/repositories/event/           events upsert
 internal/repositories/venue/           venues lookup and insert
 internal/repositories/transit/         transit_stations, venue_transit, venues.transit_tagged_at
+internal/repositories/walkingrun/      walking_runs audit log (on-demand walking recalculation)
 internal/repositories/transitrun/      transit_runs audit log (on-demand station refresh)
 internal/repositories/filterrun/       filter_runs audit log
 internal/repositories/processingrun/   processing_runs audit log
 internal/services/ingestion/           the ingestion orchestrator: worker pool, retries, counters
 internal/services/filter/              the filter orchestrator: batch, poll, write is_event
 internal/services/processing/          the processing orchestrator: batch, poll, apply, venues, then transit tagging
-internal/services/transit/             station refresh + venue-to-station matching
+internal/services/transit/             station refresh + walking recalculation + venue-to-station matching
 internal/services/system/              health check
 internal/controllers/middleware.go     AuthenticateAdmin — one x-api-key check for every admin route
 internal/controllers/system/           GET /health
@@ -123,6 +126,7 @@ internal/controllers/ingestion/        POST /api/v1/admin/ingestion/trigger, GET
 internal/controllers/filter/           POST /api/v1/admin/filter/trigger, GET /api/v1/admin/filter/runs/{id}
 internal/controllers/processing/       POST /api/v1/admin/processing/trigger, GET /api/v1/admin/processing/runs/{id}
 internal/controllers/transit/          POST /api/v1/admin/transit/trigger, GET /api/v1/admin/transit/runs/{id}
+internal/controllers/walking/          POST /api/v1/admin/walking/trigger, GET /api/v1/admin/walking/runs/{id}
 internal/cron/cron.go                  IngestionCron + FilterCron + ProcessingCron — three independent schedules, one process (Asia/Bangkok)
 internal/routes/routes.go              Build() — dependency wiring for the whole service, mirrors routes.ts
 ```
@@ -265,7 +269,7 @@ Synchronous runs are capped at 15 minutes. Both modes are cancelled on shutdown,
 
 ### `POST /api/v1/admin/pipeline/run-all`
 
-Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped. The station refresh below is never part of it.
+Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped. The station refresh and walking recalculation below are never part of it.
 
 ### `POST /api/v1/admin/transit/trigger`
 
@@ -274,6 +278,14 @@ Pulls the BTS/MRT station list from Overpass now, ignoring `TRANSIT_STATION_REFR
 ### `GET /api/v1/admin/transit/runs/{id}`
 
 Run status (`running`, `completed`, `failed`) and `stations_fetched`, read straight from `transit_runs`.
+
+### `POST /api/v1/admin/walking/trigger`
+
+Recomputes the walk from every pinned venue to its nearest stations. `202` with a `run_id`, or `409` naming the run already in progress. Uses OSRM when `OSRM_BASE_URL` is set when the run starts, otherwise the straight-line estimate. Needs a stored station list.
+
+### `GET /api/v1/admin/walking/runs/{id}`
+
+Run status (`running`, `completed`, `partial`, `failed`), `router` (`osrm` or `haversine`), `venues_updated`, `venues_failed` and `venues_with_station`, read straight from `walking_runs`.
 
 ### `GET /api/v1/admin/pipeline/status`
 
@@ -490,6 +502,8 @@ Whether an edited caption *should* also reset an admin's approve/reject decision
 | Admin | Trigger Processing | starts a processing run; captures `run_id` into the environment. Has a disabled `limit` query param to try |
 | Admin | Trigger Transit Refresh | pulls the station list again; captures `run_id` into `Transit_Run_Id` |
 | Admin | Get Transit Refresh Status | polls the run Trigger Transit Refresh just captured |
+| Admin | Trigger Walking Recalculation | recomputes walking times; captures `run_id` into `Walking_Run_Id` |
+| Admin | Get Walking Recalculation Status | polls the run Trigger Walking Recalculation just captured |
 | Admin | Get Processing Status | polls the run Trigger Processing just captured |
 
 Trigger Processing writes `run_id` into `Run_Id` after every response, so **Trigger Processing → Get Processing Status** works back to back with nothing to copy by hand. Trigger Filter does the same into `Filter_Run_Id`, kept separate so a filter run id is never polled against the processing endpoint. It captures the id from a `409` too, which is the case you most want to look at: that response names the run already in the way.

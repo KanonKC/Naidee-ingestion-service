@@ -95,7 +95,7 @@ func (r *Repository) ListStations(ctx context.Context) ([]Station, error) {
 // ListUntaggedVenues returns venues with a pin and transit_tagged_at IS NULL.
 // A venue without coordinates is skipped: it has nothing to match yet, and
 // gets picked up once geocoding or an admin gives it a pin.
-func (r *Repository) ListUntaggedVenues(ctx context.Context, limit int) ([]UntaggedVenue, error) {
+func (r *Repository) ListUntaggedVenues(ctx context.Context, limit int) ([]PinnedVenue, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT id, lat, lng FROM venues
 		WHERE transit_tagged_at IS NULL AND lat IS NOT NULL AND lng IS NOT NULL
@@ -104,8 +104,26 @@ func (r *Repository) ListUntaggedVenues(ctx context.Context, limit int) ([]Untag
 	if err != nil {
 		return nil, fmt.Errorf("list untagged venues: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (UntaggedVenue, error) {
-		var v UntaggedVenue
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PinnedVenue, error) {
+		var v PinnedVenue
+		err := row.Scan(&v.ID, &v.Lat, &v.Lng)
+		return v, err
+	})
+}
+
+// ListPinnedVenues pages through every venue with a pin by id, matched before
+// or not.
+func (r *Repository) ListPinnedVenues(ctx context.Context, afterID int64, limit int) ([]PinnedVenue, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id, lat, lng FROM venues
+		WHERE id > $1 AND lat IS NOT NULL AND lng IS NOT NULL
+		ORDER BY id
+		LIMIT $2`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list pinned venues: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PinnedVenue, error) {
+		var v PinnedVenue
 		err := row.Scan(&v.ID, &v.Lat, &v.Lng)
 		return v, err
 	})
