@@ -1,4 +1,4 @@
-// Package pipelinerun holds queries that span all three run tables.
+// Package pipelinerun holds queries that span all the run tables.
 package pipelinerun
 
 import (
@@ -38,6 +38,7 @@ func (r *Repository) CloseOrphaned(ctx context.Context) (map[string]int64, error
 		"ingestion":  `UPDATE ingestion_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status = 'running'`,
 		"filter":     `UPDATE filter_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status IN ('submitted', 'polling')`,
 		"processing": `UPDATE processing_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status IN ('submitted', 'polling')`,
+		"transit":    `UPDATE transit_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status = 'running'`,
 	}
 
 	closed := make(map[string]int64, len(queries))

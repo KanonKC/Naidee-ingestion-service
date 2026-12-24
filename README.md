@@ -2,7 +2,7 @@
 
 One Go service, one process, one container. It pulls posts from whitelisted Instagram Business/Creator accounts, and turns the raw posts it collects into structured event data — ingest, filter and process are three jobs inside the same service, not three separate services. None is more important than the others; think of them as three widgets living in the same app, the way TRAILBLAZER-backend groups unrelated features under one roof.
 
-**Write-side only.** There is no public read API. It exposes `/health` for container health checks and six admin-only routes for manually triggering or inspecting a run.
+**Write-side only.** There is no public read API. It exposes `/health` for container health checks and admin-only routes for manually triggering or inspecting a run.
 
 ## Responsibility
 
@@ -37,6 +37,8 @@ This exists to keep the expensive prompt off posts that were never events. Witho
 1. If `transit_stations` is empty or older than `TRANSIT_STATION_REFRESH_INTERVAL` (30 days by default), pull every Bangkok urban rail line from OpenStreetMap via Overpass (BTS, MRT, Gold, Yellow, Pink, Airport Rail Link, SRT Red) and replace the table. An answer with fewer than 100 stations is treated as broken and the stored list is kept. A refresh clears every `venues.transit_tagged_at`, so all venues are re-matched.
 2. For up to `TRANSIT_VENUE_BATCH` venues with a pin and `transit_tagged_at IS NULL`, store the `TRANSIT_STATIONS_PER_VENUE` closest stations within `TRANSIT_MAX_WALK_MIN` in `venue_transit`, then stamp `transit_tagged_at`. A fresh deploy has every venue at NULL, so the first runs are the backfill.
 3. Walking time comes from a self-hosted OSRM (foot profile) when `OSRM_BASE_URL` is set. Without it, it is estimated as straight-line distance x 1.3 at 80 m/min. If OSRM fails, the pass stops and the remaining venues are retried next run.
+
+The station list can also be pulled on demand, whatever its age, with `POST /api/v1/admin/transit/trigger`. That is a separate job, recorded in `transit_runs`: no cron and no Run all starts it. It replaces the list and queues every venue; the re-matching itself still happens in the processing runs that follow (`TRANSIT_VENUE_BATCH` venues each), and venues keep their current stations until then.
 
 Failures here never fail the processing run. Core-Service decides what "near" means (`NEAR_TRANSIT_WALK_MIN`, 10 minutes).
 
@@ -107,6 +109,7 @@ internal/repositories/ingestionrun/    ingestion_runs audit log
 internal/repositories/event/           events upsert
 internal/repositories/venue/           venues lookup and insert
 internal/repositories/transit/         transit_stations, venue_transit, venues.transit_tagged_at
+internal/repositories/transitrun/      transit_runs audit log (on-demand station refresh)
 internal/repositories/filterrun/       filter_runs audit log
 internal/repositories/processingrun/   processing_runs audit log
 internal/services/ingestion/           the ingestion orchestrator: worker pool, retries, counters
@@ -119,6 +122,7 @@ internal/controllers/system/           GET /health
 internal/controllers/ingestion/        POST /api/v1/admin/ingestion/trigger, GET /api/v1/admin/ingestion/runs/{id}
 internal/controllers/filter/           POST /api/v1/admin/filter/trigger, GET /api/v1/admin/filter/runs/{id}
 internal/controllers/processing/       POST /api/v1/admin/processing/trigger, GET /api/v1/admin/processing/runs/{id}
+internal/controllers/transit/          POST /api/v1/admin/transit/trigger, GET /api/v1/admin/transit/runs/{id}
 internal/cron/cron.go                  IngestionCron + FilterCron + ProcessingCron — three independent schedules, one process (Asia/Bangkok)
 internal/routes/routes.go              Build() — dependency wiring for the whole service, mirrors routes.ts
 ```
@@ -261,7 +265,15 @@ Synchronous runs are capped at 15 minutes. Both modes are cancelled on shutdown,
 
 ### `POST /api/v1/admin/pipeline/run-all`
 
-Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped.
+Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped. The station refresh below is never part of it.
+
+### `POST /api/v1/admin/transit/trigger`
+
+Pulls the BTS/MRT station list from Overpass now, ignoring `TRANSIT_STATION_REFRESH_INTERVAL`. `202` with a `run_id`, or `409` naming the refresh already in progress. An answer with fewer than 100 stations fails the run and keeps the stored list.
+
+### `GET /api/v1/admin/transit/runs/{id}`
+
+Run status (`running`, `completed`, `failed`) and `stations_fetched`, read straight from `transit_runs`.
 
 ### `GET /api/v1/admin/pipeline/status`
 
@@ -472,6 +484,8 @@ Whether an edited caption *should* also reset an admin's approve/reject decision
 | Admin | Trigger Filter | starts a filter run; captures `run_id` into `Filter_Run_Id` |
 | Admin | Get Filter Status | polls the run Trigger Filter just captured |
 | Admin | Trigger Processing | starts a processing run; captures `run_id` into the environment. Has a disabled `limit` query param to try |
+| Admin | Trigger Transit Refresh | pulls the station list again; captures `run_id` into `Transit_Run_Id` |
+| Admin | Get Transit Refresh Status | polls the run Trigger Transit Refresh just captured |
 | Admin | Get Processing Status | polls the run Trigger Processing just captured |
 
 Trigger Processing writes `run_id` into `Run_Id` after every response, so **Trigger Processing → Get Processing Status** works back to back with nothing to copy by hand. Trigger Filter does the same into `Filter_Run_Id`, kept separate so a filter run id is never polled against the processing endpoint. It captures the id from a `409` too, which is the case you most want to look at: that response names the run already in the way.

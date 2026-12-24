@@ -2,8 +2,9 @@ package transit
 
 import (
 	"context"
-	"fmt"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"event/ingestion-service/internal/config"
@@ -35,19 +36,34 @@ type Summary struct {
 // Service matches venues to nearby BTS/MRT stations. It runs as the last step
 // of every processing run: new venues have just been geocoded, so this is the
 // moment they become taggable.
+//
+// It also owns the on-demand station refresh (see TriggerRefresh), which is a
+// separate job from the processing run.
 type Service struct {
 	src     config.Source
 	repo    Repository
+	runRepo RunRepository
 	source  overpass.StationSource
 	router  walking.Router
 	logger  *logging.TLogger
 	nowFunc func() time.Time
+
+	// stationsMu keeps a triggered refresh from replacing the station list in
+	// the middle of a tagging pass.
+	stationsMu sync.Mutex
+
+	// refreshing allows one triggered refresh at a time; currentRunID names it
+	// in a 409, and inFlight is what shutdown waits on.
+	refreshing   atomic.Bool
+	currentRunID atomic.Int64
+	inFlight     sync.WaitGroup
 }
 
-func NewService(cfg config.Source, repo Repository, source overpass.StationSource, router walking.Router) *Service {
+func NewService(cfg config.Source, repo Repository, runRepo RunRepository, source overpass.StationSource, router walking.Router) *Service {
 	return &Service{
 		src:     cfg,
 		repo:    repo,
+		runRepo: runRepo,
 		source:  source,
 		router:  router,
 		logger:  logging.New(logging.LayerService),
@@ -65,6 +81,9 @@ func NewService(cfg config.Source, repo Repository, source overpass.StationSourc
 func (s *Service) TagPending(ctx context.Context) (*Summary, error) {
 	logger := s.logger.SetContext("service.transit.tagPending", logging.SetContextOptions{Silent: true})
 	summary := &Summary{Router: s.router.Name()}
+
+	s.stationsMu.Lock()
+	defer s.stationsMu.Unlock()
 
 	refreshed, err := s.refreshIfStale(ctx, logger)
 	if err != nil {
@@ -123,19 +142,9 @@ func (s *Service) refreshIfStale(ctx context.Context, logger *logging.TLogger) (
 		return false, nil
 	}
 
-	fetched, err := s.source.FetchStations(ctx)
+	rows, _, err := s.fetchStations(ctx)
 	if err != nil {
 		return false, err
-	}
-	if len(fetched) < minStations {
-		return false, fmt.Errorf("overpass returned only %d stations (want at least %d), keeping the stored list", len(fetched), minStations)
-	}
-
-	rows := make([]transit.UpsertStation, 0, len(fetched))
-	for _, st := range fetched {
-		rows = append(rows, transit.UpsertStation{
-			OSMID: st.OSMID, Name: st.Name, NameTH: st.NameTH, Line: st.Line, Lat: st.Lat, Lng: st.Lng,
-		})
 	}
 	if err := s.repo.ReplaceStations(ctx, rows); err != nil {
 		return false, err
