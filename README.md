@@ -191,11 +191,11 @@ Everything comes from one environment and is validated at startup — a missing 
 
 ### Admin config overrides
 
-Every variable in the table above except `DATABASE_URL`, `PORT`, `HTTP_BIND_ADDRESS`, `ENV`, `ADMIN_API_KEY`, `CONFIG_ENCRYPTION_KEY`, `CONFIG_REFRESH_INTERVAL`, `LLM_LOG_RETENTION_DAYS` and the `*_RUN_ON_STARTUP` flags can also be set from the admin page in the website. The value in force for each key is, in order: the admin value (`app_configs`, written by core-api), then the env var, then the default above. Removing the admin value falls back to env.
+Every variable in the table above except `DATABASE_URL`, `PORT`, `HTTP_BIND_ADDRESS`, `ENV`, `ADMIN_API_KEY` and `CONFIG_ENCRYPTION_KEY` can also be set from the admin page in the website. The value in force for each key is, in order: the admin value (`app_configs`, written by core-api), then the env var, then the default above. Removing the admin value falls back to env.
 
-- Secrets (`IG_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, `GOOGLE_CHAT_WEBHOOK_URL`) are stored AES-256-GCM encrypted with `CONFIG_ENCRYPTION_KEY` and never leave the service unmasked.
+- Secrets (`IG_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, `TYPESAFE_API_KEY`, `GOOGLE_CHAT_WEBHOOK_URL`) are stored AES-256-GCM encrypted with `CONFIG_ENCRYPTION_KEY`. Status shows them masked; the only way the env value of one leaves the service is `POST /api/v1/admin/config/secrets/{key}/sealed`, encrypted with that same key, for an admin who confirmed a reveal.
 - The merged configuration must pass the same checks as at boot. A change that does not is rejected and the previous configuration stays in force; a single unusable row (bad value, secret that will not decrypt) is skipped and reported.
-- Schedules move to the new cron expression without a restart. Other values apply from the next request or run.
+- Schedules move to the new cron expression without a restart. Other values apply from the next request or run, `FILTER_PROVIDER` and `OSRM_BASE_URL` included; a filter run already in flight finishes on the provider it started with. Only the `*_RUN_ON_STARTUP` flags wait for the next boot.
 - The full catalog is `internal/config/overrides.go`; core-api's copy must match it.
 
 ### Run history and model call logs
@@ -282,6 +282,10 @@ Next cron fire time per step and whether a Run all is in progress.
 ### `GET /api/v1/admin/config/status` and `POST /api/v1/admin/config/reload`
 
 Status lists every editable key with its source (`admin`, `env`, `default`, `unset`) and value, secrets masked to the last 4 characters. Reload re-reads `app_configs` now; `422` with the reason when the merged configuration is rejected.
+
+### `POST /api/v1/admin/config/secrets/{key}/sealed`
+
+The env value of one secret, encrypted with `CONFIG_ENCRYPTION_KEY`: `{ "set": true, "sealed": "v1:..." }`, or `"set": false` when the env has none. `400` for a key that is not an editable secret, `409` when `CONFIG_ENCRYPTION_KEY` is missing. core-api calls it, decrypts, and records who looked.
 
 ### `GET /api/v1/admin/ingestion/runs/{id}`
 

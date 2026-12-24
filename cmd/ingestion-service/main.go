@@ -102,8 +102,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	go refreshConfig(ctx, app.Reloader, cfg.Admin.ConfigRefreshInterval)
-	go pruneCallLogs(ctx, app.LLMCallRepo, cfg.Admin.LLMLogRetentionDays)
+	go refreshConfig(ctx, app.Reloader, runtime.Source())
+	go pruneCallLogs(ctx, app.LLMCallRepo, runtime.Source())
 
 	go func() {
 		logger.Info(logging.Meta{Message: "HTTP server listening", Data: map[string]any{"addr": app.Server.Addr}})
@@ -150,31 +150,34 @@ type reloader interface {
 
 // refreshConfig re-reads app_configs on an interval. Saving in the admin
 // already reloads immediately; this covers a reload call that failed and
-// edits made straight in the database.
-func refreshConfig(ctx context.Context, r reloader, every time.Duration) {
+// edits made straight in the database. The interval is itself editable; a new
+// one is picked up when the current wait ends.
+func refreshConfig(ctx context.Context, r reloader, src config.Source) {
 	logger := logging.New(logging.LayerOther).SetContext("service.configRefresh", logging.SetContextOptions{Silent: true})
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+	timer := time.NewTimer(src.Get().Admin.ConfigRefreshInterval)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if err := r.Reload(ctx); err != nil {
 				logger.Warn(logging.Meta{Message: "Config refresh rejected, keeping the current configuration", Error: err})
 			}
+			timer.Reset(src.Get().Admin.ConfigRefreshInterval)
 		}
 	}
 }
 
 // pruneCallLogs enforces LLM_LOG_RETENTION_DAYS once at boot and then every
-// six hours.
-func pruneCallLogs(ctx context.Context, repo *llmcall.Repository, days int) {
-	if days <= 0 {
-		return
-	}
+// six hours, with whatever retention is configured at that moment.
+func pruneCallLogs(ctx context.Context, repo *llmcall.Repository, src config.Source) {
 	logger := logging.New(logging.LayerOther).SetContext("service.pruneCallLogs", logging.SetContextOptions{Silent: true})
 	prune := func() {
+		days := src.Get().Admin.LLMLogRetentionDays
+		if days <= 0 {
+			return
+		}
 		deleted, err := repo.DeleteOlderThan(ctx, time.Now().AddDate(0, 0, -days))
 		if err != nil {
 			logger.Warn(logging.Meta{Message: "Failed to prune llm call logs", Error: err})

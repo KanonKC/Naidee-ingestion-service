@@ -78,3 +78,30 @@ func TestRunLogsEveryRequestWithItsRawResponse(t *testing.T) {
 		t.Errorf("call is not tied to its run and batch: %+v", byPost[1])
 	}
 }
+
+// A backend other than Claude describes its own calls, so the admin page never
+// credits a Jev verdict to the Claude model.
+func TestRunLogsTheBackendThatAnswered(t *testing.T) {
+	prompt := claude.NewPrompt("jev question")
+	client := &fakeFilterClient{results: []claude.FilterResult{{RawPostID: 1, IsEvent: true, Call: claude.CallInfo{
+		ResultType: "succeeded", Raw: `{"model":"jev-1.16.0"}`, Provider: "jev", Model: "jev-1.16.0",
+		Request: map[string]any{"model": "jev-1.16.0"}, Prompt: &prompt,
+	}}}}
+	callLog := &fakeCallLog{}
+	service := newTestService(newFakeIgRawPostRepo(samplePost(1)), newFakeFilterRunRepo(), client)
+	service.SetCallLog(callLog)
+	if _, err := service.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	call := callLog.calls[0]
+	if call.Provider != "jev" || call.Model != "jev-1.16.0" || *call.PromptHash != prompt.Hash {
+		t.Errorf("call = %+v, want it logged as jev", call)
+	}
+	if request, _ := call.Request.(map[string]any); request["model"] != "jev-1.16.0" {
+		t.Errorf("request = %v, want the one jev was sent", call.Request)
+	}
+	if len(callLog.prompts) != 1 || callLog.prompts[0] != prompt.Hash {
+		t.Errorf("prompts = %v, want only the jev prompt", callLog.prompts)
+	}
+}

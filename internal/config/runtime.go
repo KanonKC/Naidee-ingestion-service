@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -57,6 +58,9 @@ func (r *Runtime) Reload(ctx context.Context) (*Configurations, error) {
 	var problems []string
 
 	for _, row := range rows {
+		if foreignKeys[row.Key] {
+			continue
+		}
 		key, ok := LookupKey(row.Key)
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: not an editable key, ignored", row.Key))
@@ -133,6 +137,30 @@ type KeyStatus struct {
 type Status struct {
 	Keys     []KeyStatus `json:"keys"`
 	Problems []string    `json:"problems"`
+}
+
+// ErrNotSecret is returned by SealedEnvValue for a key that is not a secret in
+// the catalog.
+var ErrNotSecret = errors.New("not a secret setting")
+
+// SealedEnvValue is the environment's own value of a secret, encrypted with
+// CONFIG_ENCRYPTION_KEY. It lets core-api show an admin the default behind an
+// override without the plaintext ever crossing the network or a log. ok is
+// false when the environment has no value.
+func (r *Runtime) SealedEnvValue(name string) (sealed string, ok bool, err error) {
+	key, found := LookupKey(name)
+	if !found || !key.Secret {
+		return "", false, ErrNotSecret
+	}
+	value := key.Value(r.base)
+	if value == "" {
+		return "", false, nil
+	}
+	if r.base.Admin.ConfigEncryptionKey == "" {
+		return "", false, errors.New("CONFIG_ENCRYPTION_KEY is not set on Ingestion-Service")
+	}
+	sealed, err = EncryptValue(r.base.Admin.ConfigEncryptionKey, value)
+	return sealed, err == nil, err
 }
 
 // Status reports every editable key without ever exposing a secret.

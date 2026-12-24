@@ -40,4 +40,8 @@ func (r *configReloader) Reload(ctx context.Context) error {
 	return nil
 }
 
+func (r *configReloader) SealedEnvValue(name string) (string, bool, error) {
+	return r.runtime.SealedEnvValue(name)
+}
+
 func (r *configReloader) Status() config.Status { return r.runtime.Status() }

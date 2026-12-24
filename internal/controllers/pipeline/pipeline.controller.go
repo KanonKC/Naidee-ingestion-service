@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"event/ingestion-service/internal/config"
@@ -18,6 +19,7 @@ import (
 type Reloader interface {
 	Reload(ctx context.Context) error
 	Status() config.Status
+	SealedEnvValue(name string) (sealed string, ok bool, err error)
 }
 
 type Controller struct {
@@ -86,6 +88,31 @@ func (c *Controller) ReloadConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, logger, http.StatusOK, c.reloader.Status())
+}
+
+// SealedSecret backs POST /api/v1/admin/config/secrets/{key}/sealed: the env
+// value of one secret, encrypted with the CONFIG_ENCRYPTION_KEY both services
+// share. core-api decrypts it for an admin who confirmed a reveal, and writes
+// the audit row. The value is never logged here, sealed or not.
+func (c *Controller) SealedSecret(w http.ResponseWriter, r *http.Request) {
+	logger := c.logger.SetContext("controller.pipeline.sealedSecret", logging.SetContextOptions{Silent: true})
+	if !c.authenticate(w, r, logger) {
+		return
+	}
+	key := r.PathValue("key")
+	sealed, ok, err := c.reloader.SealedEnvValue(key)
+	if errors.Is(err, config.ErrNotSecret) {
+		respond(w, logger, http.StatusBadRequest, map[string]string{"error": "not a secret setting"})
+		return
+	}
+	if err != nil {
+		logger.Warn(logging.Meta{Message: "Could not seal env secret", Data: map[string]any{"key": key}, Error: err})
+		respond(w, logger, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	logger.Info(logging.Meta{Message: "Env secret handed to core-api for a reveal", Data: map[string]any{"key": key, "actor": controllers.AdminActor(r), "set": ok}})
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, logger, http.StatusOK, map[string]any{"set": ok, "sealed": sealed})
 }
 
 func (c *Controller) authenticate(w http.ResponseWriter, r *http.Request, logger *logging.TLogger) bool {

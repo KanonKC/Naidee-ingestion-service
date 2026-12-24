@@ -38,6 +38,9 @@ type systemOneResponse struct {
 		InputTokens  int64 `json:"input_tokens"`
 		OutputTokens int64 `json:"output_tokens"`
 	} `json:"usage"`
+
+	// raw is the body exactly as received, for the admin call log.
+	raw string
 }
 
 type answer struct {
@@ -150,5 +153,6 @@ func (c *client) do(ctx context.Context, body []byte) (*systemOneResponse, error
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("decode systemone response: %w", err)
 	}
+	out.raw = string(raw)
 	return &out, nil
 }

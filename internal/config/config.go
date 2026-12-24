@@ -76,7 +76,7 @@ const (
 
 // FilterConfigurations picks which model judges is_event, and holds the
 // settings only the JEV backend needs. The Claude backend keeps reading
-// LLM.FilterModel / LLM.FilterMaxTokens, so switching back is one env var.
+// LLM.FilterModel / LLM.FilterMaxTokens, so switching back is one setting.
 type FilterConfigurations struct {
 	// Provider is FilterProviderClaude or FilterProviderJEV.
 	Provider string

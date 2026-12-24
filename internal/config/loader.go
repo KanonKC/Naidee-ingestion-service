@@ -170,6 +170,15 @@ func (c *Configurations) validate() error {
 		problems = append(problems, "ADMIN_API_KEY must be at least 32 characters (leave it empty to disable the manual trigger)")
 	}
 
+	// Editable from the admin page, so checked on every reload and not just by
+	// validateBootstrap.
+	if c.Admin.ConfigRefreshInterval < 5*time.Second {
+		problems = append(problems, "CONFIG_REFRESH_INTERVAL must be >= 5s")
+	}
+	if c.Admin.LLMLogRetentionDays < 0 {
+		problems = append(problems, "LLM_LOG_RETENTION_DAYS must be >= 0 (0 keeps everything)")
+	}
+
 	if c.Instagram.AccessToken == "" {
 		problems = append(problems, "IG_ACCESS_TOKEN is required")
 	}

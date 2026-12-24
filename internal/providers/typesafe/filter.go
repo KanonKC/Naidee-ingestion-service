@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,9 +31,10 @@ var bangkokTZ = time.FixedZone("Asia/Bangkok", 7*60*60)
 // fine, and nothing outlives the process: if it dies mid-run the posts simply
 // stay is_event IS NULL and the next run retries them.
 type Filter struct {
-	cfg    config.JEVConfigurations
-	client *client
+	src    config.Source
 	logger *logging.TLogger
+	// backoff is a field so tests do not have to sleep through real backoff.
+	backoff func(attempt int) time.Duration
 
 	mu      sync.Mutex
 	batches map[string]*batch
@@ -47,21 +49,20 @@ type batch struct {
 
 var _ claude.FilterClient = (*Filter)(nil)
 
-func NewFilter(cfg *config.Configurations) *Filter {
-	jev := cfg.Filter.JEV
+func NewFilter(cfg config.Source) *Filter {
 	return &Filter{
-		cfg: jev,
-		client: &client{
-			http:       &http.Client{Timeout: jev.RequestTimeout},
-			baseURL:    jev.BaseURL,
-			apiKey:     jev.APIKey,
-			maxRetries: jev.MaxRetries,
-			backoff:    defaultBackoff,
-		},
+		src:     cfg,
 		logger:  logging.New(logging.LayerProvider),
+		backoff: defaultBackoff,
 		batches: make(map[string]*batch),
 	}
 }
+
+// batchPrefix marks our made-up batch ids. Anthropic's start with "msgbatch_".
+const batchPrefix = "jev-"
+
+// OwnsBatch reports whether batchID came from this backend's SubmitFilter.
+func OwnsBatch(batchID string) bool { return strings.HasPrefix(batchID, batchPrefix) }
 
 // postState is what Jev reads. An object rather than a formatted string so the
 // two facts are clearly separate fields.
@@ -80,17 +81,28 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []claude.FilterRequest) 
 		return "", fmt.Errorf("submitFilter: refusing to create an empty batch")
 	}
 
+	// One snapshot for the whole batch: an admin edit applies from the next run,
+	// so every post in a run is judged by the same model and threshold.
+	jev := p.src.Get().Filter.JEV
+	api := &client{
+		http:       &http.Client{Timeout: jev.RequestTimeout},
+		baseURL:    jev.BaseURL,
+		apiKey:     jev.APIKey,
+		maxRetries: jev.MaxRetries,
+		backoff:    p.backoff,
+	}
+
 	results := make([]claude.FilterResult, len(reqs))
 	var inputTokens atomic.Int64
 
 	work := make(chan int)
 	var wg sync.WaitGroup
-	for range p.cfg.Concurrency {
+	for range jev.Concurrency {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range work {
-				result, tokens := p.judge(ctx, reqs[i])
+				result, tokens := judge(ctx, api, jev, reqs[i])
 				results[i] = result
 				inputTokens.Add(tokens)
 			}
@@ -101,7 +113,11 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []claude.FilterRequest) 
 		if ctx.Err() != nil {
 			// Shutting down: whatever was not sent yet is left unjudged.
 			for j := i; j < len(reqs); j++ {
-				results[j] = claude.FilterResult{RawPostID: reqs[j].RawPostID, Error: fmt.Errorf("not sent: %w", ctx.Err())}
+				results[j] = claude.FilterResult{
+					RawPostID: reqs[j].RawPostID,
+					Error:     fmt.Errorf("not sent: %w", ctx.Err()),
+					Call:      newCallInfo(jev.Model, requestFor(jev.Model, reqs[j])),
+				}
 			}
 			break
 		}
@@ -119,7 +135,7 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []claude.FilterRequest) 
 		}
 	}
 
-	id := fmt.Sprintf("jev-%d-%d", time.Now().UnixNano(), p.seq.Add(1))
+	id := fmt.Sprintf(batchPrefix+"%d-%d", time.Now().UnixNano(), p.seq.Add(1))
 	p.mu.Lock()
 	p.batches[id] = b
 	p.mu.Unlock()
@@ -139,9 +155,40 @@ func (p *Filter) SubmitFilter(ctx context.Context, reqs []claude.FilterRequest) 
 }
 
 // judge asks Jev about one post.
-func (p *Filter) judge(ctx context.Context, req claude.FilterRequest) (claude.FilterResult, int64) {
-	resp, err := p.client.systemOne(ctx, systemOneRequest{
-		Model: p.cfg.Model,
+func judge(ctx context.Context, api *client, jev config.JEVConfigurations, req claude.FilterRequest) (claude.FilterResult, int64) {
+	body := requestFor(jev.Model, req)
+	call := newCallInfo(jev.Model, body)
+
+	resp, err := api.systemOne(ctx, body)
+	if err != nil {
+		return claude.FilterResult{RawPostID: req.RawPostID, Error: fmt.Errorf("jev request failed: %w", err), Call: call}, 0
+	}
+
+	call.ResultType = "succeeded"
+	call.Raw = resp.raw
+	call.InputTokens, call.OutputTokens = resp.Usage.InputTokens, resp.Usage.OutputTokens
+	if resp.Model != "" {
+		call.Model = resp.Model
+	}
+	result := decodeAnswer(req.RawPostID, resp, jev.Threshold)
+	result.Call = call
+	return result, resp.Usage.InputTokens
+}
+
+// newCallInfo starts a call log entry as a failed one; judge upgrades it.
+func newCallInfo(model string, body systemOneRequest) claude.CallInfo {
+	return claude.CallInfo{
+		ResultType: "errored",
+		Provider:   config.FilterProviderJEV,
+		Model:      model,
+		Request:    map[string]any{"model": body.Model, "state": body.State},
+		Prompt:     &isEventPrompt,
+	}
+}
+
+func requestFor(model string, req claude.FilterRequest) systemOneRequest {
+	return systemOneRequest{
+		Model: model,
 		State: postState{
 			PostedAt: req.PostedAt.In(bangkokTZ).Format(time.RFC3339),
 			Caption:  req.Caption,
@@ -153,12 +200,7 @@ func (p *Filter) judge(ctx context.Context, req claude.FilterRequest) (claude.Fi
 				Criteria:     isEventCriteria,
 			},
 		},
-	})
-	if err != nil {
-		return claude.FilterResult{RawPostID: req.RawPostID, Error: fmt.Errorf("jev request failed: %w", err)}, 0
 	}
-
-	return decodeAnswer(req.RawPostID, resp, p.cfg.Threshold), resp.Usage.InputTokens
 }
 
 // decodeAnswer turns the noul probability into a verdict.

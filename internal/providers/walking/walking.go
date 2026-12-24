@@ -46,12 +46,23 @@ type Router interface {
 
 // New picks OSRM when OSRM_BASE_URL is set and the straight-line estimate
 // otherwise, so the filter works on day one and gets more accurate once a
-// self-hosted OSRM is up.
-func New(cfg *config.Configurations) Router {
-	if cfg.Transit.OSRMBaseURL != "" {
-		return NewOSRM(cfg.Transit.OSRMBaseURL)
+// self-hosted OSRM is up. The choice is made per call, so an admin can turn
+// OSRM on or off without a restart.
+func New(cfg config.Source) Router { return live{src: cfg} }
+
+type live struct{ src config.Source }
+
+func (l live) current() Router {
+	if url := l.src.Get().Transit.OSRMBaseURL; url != "" {
+		return NewOSRM(url)
 	}
 	return Haversine{}
+}
+
+func (l live) Name() string { return l.current().Name() }
+
+func (l live) Walks(ctx context.Context, from Point, to []Point) ([]Walk, error) {
+	return l.current().Walks(ctx, from, to)
 }
 
 // HaversineMeters is the great-circle distance between two points.
