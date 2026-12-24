@@ -139,7 +139,7 @@ type Status struct {
 func (r *Runtime) Status() Status {
 	r.mu.Lock()
 	overridden := r.overridden
-	problems := append([]string(nil), r.problems...)
+	problems := append([]string{}, r.problems...) // never nil: nil encodes as null
 	r.mu.Unlock()
 
 	current := r.store.Get()

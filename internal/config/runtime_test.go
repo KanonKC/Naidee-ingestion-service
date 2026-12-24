@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -151,6 +152,22 @@ func TestBadRowIsSkippedNotFatal(t *testing.T) {
 	}
 	if got := len(runtime.Status().Problems); got != 4 {
 		t.Errorf("problems = %d, want 4: %v", got, runtime.Status().Problems)
+	}
+}
+
+// The admin page reads problems as a list, so a healthy config must encode as
+// [] and never as null.
+func TestStatusEncodesNoProblemsAsEmptyList(t *testing.T) {
+	runtime := NewRuntime(validBase(), rows())
+	if _, err := runtime.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(runtime.Status())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"problems":[]`) {
+		t.Errorf("status = %s, want problems to be []", body)
 	}
 }
 
