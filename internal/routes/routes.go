@@ -12,6 +12,7 @@ import (
 	pipelinecontroller "event/ingestion-service/internal/controllers/pipeline"
 	processingcontroller "event/ingestion-service/internal/controllers/processing"
 	systemcontroller "event/ingestion-service/internal/controllers/system"
+	transitcontroller "event/ingestion-service/internal/controllers/transit"
 	"event/ingestion-service/internal/cron"
 	"event/ingestion-service/internal/logging"
 	"event/ingestion-service/internal/providers/claude"
@@ -30,6 +31,7 @@ import (
 	"event/ingestion-service/internal/repositories/pipelinerun"
 	"event/ingestion-service/internal/repositories/processingrun"
 	transitrepository "event/ingestion-service/internal/repositories/transit"
+	"event/ingestion-service/internal/repositories/transitrun"
 	"event/ingestion-service/internal/repositories/venue"
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
@@ -53,6 +55,7 @@ type App struct {
 	FilterService     *filter.Service
 	ProcessingService *processing.Service
 	PipelineService   *pipeline.Service
+	TransitService    *transitservice.Service
 	PipelineRunRepo   *pipelinerun.Repository
 	LLMCallRepo       *llmcall.Repository
 	Reloader          *configReloader
@@ -89,6 +92,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	llmCallRepository := llmcall.NewRepository(db)
 	pipelineRunRepository := pipelinerun.NewRepository(db)
 	transitRepository := transitrepository.NewRepository(db)
+	transitRunRepository := transitrun.NewRepository(db)
 
 	// Service Layer
 	systemSvc := systemservice.NewService(db)
@@ -106,7 +110,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		filterRunRepository,
 		filterProvider,
 	)
-	transitService := transitservice.NewService(cfg, transitRepository, overpassProvider, walkingRouter)
+	transitService := transitservice.NewService(cfg, transitRepository, transitRunRepository, overpassProvider, walkingRouter)
 	processingService := processing.NewService(
 		cfg,
 		igRawPostRepository,
@@ -136,6 +140,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	ingestionCtrl := ingestioncontroller.NewController(ctx, cfg, ingestionService)
 	filterCtrl := filtercontroller.NewController(ctx, cfg, filterService)
 	processingCtrl := processingcontroller.NewController(ctx, cfg, processingService)
+	transitCtrl := transitcontroller.NewController(ctx, cfg, transitService)
 	pipelineCtrl := pipelinecontroller.NewController(ctx, cfg, pipelineService, reloader)
 
 	// Routes — this service is write-side only. /health is for container
@@ -151,6 +156,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		mux.HandleFunc("GET /api/v1/admin/filter/runs/{id}", filterCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/processing/trigger", processingCtrl.TriggerRun)
 		mux.HandleFunc("GET /api/v1/admin/processing/runs/{id}", processingCtrl.GetRun)
+		mux.HandleFunc("POST /api/v1/admin/transit/trigger", transitCtrl.TriggerRefresh)
+		mux.HandleFunc("GET /api/v1/admin/transit/runs/{id}", transitCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/pipeline/run-all", pipelineCtrl.RunAll)
 		mux.HandleFunc("GET /api/v1/admin/pipeline/status", pipelineCtrl.Status)
 		mux.HandleFunc("GET /api/v1/admin/config/status", pipelineCtrl.ConfigStatus)
@@ -162,6 +169,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 			"GET /api/v1/admin/filter/runs/{id}",
 			"POST /api/v1/admin/processing/trigger",
 			"GET /api/v1/admin/processing/runs/{id}",
+			"POST /api/v1/admin/transit/trigger",
+			"GET /api/v1/admin/transit/runs/{id}",
 			"POST /api/v1/admin/pipeline/run-all",
 			"GET /api/v1/admin/pipeline/status",
 			"GET /api/v1/admin/config/status",
@@ -190,6 +199,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		FilterService:     filterService,
 		ProcessingService: processingService,
 		PipelineService:   pipelineService,
+		TransitService:    transitService,
 		PipelineRunRepo:   pipelineRunRepository,
 		LLMCallRepo:       llmCallRepository,
 		Reloader:          reloader,

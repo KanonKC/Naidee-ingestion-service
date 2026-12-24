@@ -86,7 +86,7 @@ func TestTagPendingRefreshesAndTags(t *testing.T) {
 		{ID: 2, Lat: 18.79, Lng: 98.98},      // Chiang Mai: nothing in range
 	}}
 	source := &fakeSource{stations: manyStations(150)}
-	svc := NewService(cfg(), repo, source, walking.Haversine{})
+	svc := NewService(cfg(), repo, &fakeRuns{}, source, walking.Haversine{})
 
 	summary, err := svc.TagPending(context.Background())
 	if err != nil {
@@ -120,7 +120,7 @@ func TestTagPendingRejectsPartialStationList(t *testing.T) {
 	repo := &fakeRepo{last: &old, tagged: map[int64][]transit.VenueStation{}}
 	repo.stations = []transit.Station{{ID: 9, Lat: 13.7456, Lng: 100.5341}}
 	repo.venues = []transit.UntaggedVenue{{ID: 1, Lat: 13.7456, Lng: 100.5341}}
-	svc := NewService(cfg(), repo, &fakeSource{stations: manyStations(5)}, walking.Haversine{})
+	svc := NewService(cfg(), repo, &fakeRuns{}, &fakeSource{stations: manyStations(5)}, walking.Haversine{})
 
 	summary, err := svc.TagPending(context.Background())
 	if err != nil {
@@ -139,7 +139,7 @@ func TestTagPendingLeavesVenuesPendingWhenRouterFails(t *testing.T) {
 	repo := &fakeRepo{last: &now, tagged: map[int64][]transit.VenueStation{}}
 	repo.stations = []transit.Station{{ID: 9, Lat: 13.7456, Lng: 100.5341}}
 	repo.venues = []transit.UntaggedVenue{{ID: 1, Lat: 13.7456, Lng: 100.5341}}
-	svc := NewService(cfg(), repo, &fakeSource{}, failingRouter{})
+	svc := NewService(cfg(), repo, &fakeRuns{}, &fakeSource{}, failingRouter{})
 
 	if _, err := svc.TagPending(context.Background()); err != nil {
 		t.Fatal(err)

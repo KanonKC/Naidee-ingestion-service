@@ -128,6 +128,7 @@ func main() {
 	app.FilterService.WaitIdle(shutdownCtx)
 	app.ProcessingService.WaitIdle(shutdownCtx)
 	app.PipelineService.WaitIdle(shutdownCtx)
+	app.TransitService.WaitIdle(shutdownCtx)
 	if err := app.Server.Shutdown(shutdownCtx); err != nil {
 		logger.Error(logging.Meta{Message: "HTTP server shutdown failed", Error: err})
 	}
