@@ -220,6 +220,7 @@ func TestNewKeysApply(t *testing.T) {
 		StoredValue{Key: "RUN_ON_STARTUP", Value: ptr("true")},
 		StoredValue{Key: "LLM_LOG_RETENTION_DAYS", Value: ptr("0")},
 		StoredValue{Key: "NEAR_TRANSIT_WALK_MIN", Value: ptr("12")}, // core-api's own
+		StoredValue{Key: "VENUE_ICON_SIZE_PX", Value: ptr("48")},    // core-api's own
 	))
 	cfg, err := runtime.Reload(context.Background())
 	if err != nil {
