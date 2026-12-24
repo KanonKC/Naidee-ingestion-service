@@ -124,7 +124,7 @@ func TestTriggerRefreshWaitsForTaggingPass(t *testing.T) {
 	now := time.Now()
 	repo := &fakeRepo{last: &now, tagged: map[int64][]transit.VenueStation{},
 		stations: []transit.Station{{ID: 9, Lat: 13.7456, Lng: 100.5341}},
-		venues:   []transit.UntaggedVenue{{ID: 1, Lat: 13.7456, Lng: 100.5341}}}
+		venues:   []transit.PinnedVenue{{ID: 1, Lat: 13.7456, Lng: 100.5341}}}
 	router := pausedRouter{entered: make(chan struct{}), release: make(chan struct{})}
 	svc := NewService(cfg(), repo, &fakeRuns{}, &fakeSource{stations: manyStations(150)}, router)
 

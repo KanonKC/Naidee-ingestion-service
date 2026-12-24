@@ -19,8 +19,8 @@ type UpsertStation struct {
 	Lng    float64
 }
 
-// UntaggedVenue is a venue with a pin that still owes a station-matching pass.
-type UntaggedVenue struct {
+// PinnedVenue is a venue with coordinates, so it can be matched to stations.
+type PinnedVenue struct {
 	ID  int64
 	Lat float64
 	Lng float64

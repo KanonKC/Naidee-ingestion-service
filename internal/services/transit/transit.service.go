@@ -38,7 +38,8 @@ type Summary struct {
 // moment they become taggable.
 //
 // It also owns the on-demand station refresh (see TriggerRefresh), which is a
-// separate job from the processing run.
+// separate job from the processing run. Recalculator builds on it to redo the
+// matching for every venue.
 type Service struct {
 	src     config.Source
 	repo    Repository
@@ -49,7 +50,7 @@ type Service struct {
 	nowFunc func() time.Time
 
 	// stationsMu keeps a triggered refresh from replacing the station list in
-	// the middle of a tagging pass.
+	// the middle of a tagging pass or a recalculation batch.
 	stationsMu sync.Mutex
 
 	// refreshing allows one triggered refresh at a time; currentRunID names it
@@ -107,7 +108,7 @@ func (s *Service) TagPending(ctx context.Context) (*Summary, error) {
 	}
 
 	for _, v := range venues {
-		matches, err := s.nearestStations(ctx, walking.Point{Lat: v.Lat, Lng: v.Lng}, stations)
+		matches, err := s.nearestStations(ctx, s.router, walking.Point{Lat: v.Lat, Lng: v.Lng}, stations)
 		if err != nil {
 			// Most likely OSRM is down. Stop here: the venues stay NULL and the
 			// next run retries them, rather than storing a worse estimate.
@@ -155,7 +156,7 @@ func (s *Service) refreshIfStale(ctx context.Context, logger *logging.TLogger) (
 
 // nearestStations returns up to StationsPerVenue stations within MaxWalkMin,
 // closest walk first.
-func (s *Service) nearestStations(ctx context.Context, from walking.Point, stations []transit.Station) ([]transit.VenueStation, error) {
+func (s *Service) nearestStations(ctx context.Context, router walking.Router, from walking.Point, stations []transit.Station) ([]transit.VenueStation, error) {
 	maxWalk := s.cfg().Transit.MaxWalkMin
 	// A station further than this in a straight line cannot be walked within
 	// maxWalk at the estimate's own pace, so it is never a candidate.
@@ -184,7 +185,7 @@ func (s *Service) nearestStations(ctx context.Context, from walking.Point, stati
 	for i, c := range candidates {
 		points[i] = walking.Point{Lat: c.station.Lat, Lng: c.station.Lng}
 	}
-	walks, err := s.router.Walks(ctx, from, points)
+	walks, err := router.Walks(ctx, from, points)
 	if err != nil {
 		return nil, err
 	}
