@@ -3,6 +3,7 @@ package transit
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -154,8 +155,9 @@ func (s *Service) refreshIfStale(ctx context.Context, logger *logging.TLogger) (
 	return true, nil
 }
 
-// nearestStations returns up to StationsPerVenue stations within MaxWalkMin,
-// closest walk first.
+// nearestStations returns the rows of the StationsPerVenue closest stations
+// within MaxWalkMin, closest walk first. An interchange is one row per line but
+// one station here, so Siam does not use up two places.
 func (s *Service) nearestStations(ctx context.Context, router walking.Router, from walking.Point, stations []transit.Station) ([]transit.VenueStation, error) {
 	maxWalk := s.cfg().Transit.MaxWalkMin
 	// A station further than this in a straight line cannot be walked within
@@ -177,9 +179,8 @@ func (s *Service) nearestStations(ctx context.Context, router walking.Router, fr
 		return nil, nil
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].straight < candidates[j].straight })
-	if limit := s.cfg().Transit.StationsPerVenue * candidateFactor; len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
+	perVenue := s.cfg().Transit.StationsPerVenue
+	candidates = firstStations(candidates, perVenue*candidateFactor, func(c candidate) string { return c.station.Name })
 
 	points := make([]walking.Point, len(candidates))
 	for i, c := range candidates {
@@ -190,23 +191,49 @@ func (s *Service) nearestStations(ctx context.Context, router walking.Router, fr
 		return nil, err
 	}
 
-	matches := make([]transit.VenueStation, 0, len(candidates))
+	type match struct {
+		name string
+		row  transit.VenueStation
+	}
+	matches := make([]match, 0, len(candidates))
 	for i, c := range candidates {
 		if walks[i].Minutes > maxWalk {
 			continue
 		}
-		matches = append(matches, transit.VenueStation{StationID: c.station.ID, WalkMin: walks[i].Minutes, DistanceM: walks[i].Meters})
+		matches = append(matches, match{c.station.Name, transit.VenueStation{StationID: c.station.ID, WalkMin: walks[i].Minutes, DistanceM: walks[i].Meters}})
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].WalkMin != matches[j].WalkMin {
-			return matches[i].WalkMin < matches[j].WalkMin
+		a, b := matches[i].row, matches[j].row
+		if a.WalkMin != b.WalkMin {
+			return a.WalkMin < b.WalkMin
 		}
-		return matches[i].DistanceM < matches[j].DistanceM
+		return a.DistanceM < b.DistanceM
 	})
-	if len(matches) > s.cfg().Transit.StationsPerVenue {
-		matches = matches[:s.cfg().Transit.StationsPerVenue]
+	matches = firstStations(matches, perVenue, func(m match) string { return m.name })
+
+	rows := make([]transit.VenueStation, len(matches))
+	for i, m := range matches {
+		rows[i] = m.row
 	}
-	return matches, nil
+	return rows, nil
+}
+
+// firstStations keeps every item that belongs to the first limit station names
+// in items, in order. The lines of an interchange share a name.
+func firstStations[T any](items []T, limit int, name func(T) string) []T {
+	seen := map[string]bool{}
+	kept := make([]T, 0, len(items))
+	for _, item := range items {
+		key := strings.ToLower(name(item))
+		if !seen[key] {
+			if len(seen) == limit {
+				continue
+			}
+			seen[key] = true
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 func (s *Service) cfg() *config.Configurations { return s.src.Get() }

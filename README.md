@@ -184,7 +184,7 @@ Everything comes from one environment and is validated at startup — a missing 
 | `TRANSIT_STATION_REFRESH_INTERVAL` | `720h` | how old the station list may get before the next processing run pulls it again |
 | `OSRM_BASE_URL` | `http://osrm:5000` | optional; self-hosted OSRM, foot profile. Empty = straight-line estimate |
 | `TRANSIT_MAX_WALK_MIN` | `30` | stations further than this walk are not stored |
-| `TRANSIT_STATIONS_PER_VENUE` | `3` | closest stations kept per venue |
+| `TRANSIT_STATIONS_PER_VENUE` | `3` | closest stations kept per venue. An interchange counts once and keeps a row per line |
 | `TRANSIT_VENUE_BATCH` | `500` | venues tagged per processing run |
 | `PROCESSING_CRON_SCHEDULE` | `*/30 * * * *` | processing cron, every 30 minutes — independent of `CRON_SCHEDULE` |
 | `PROCESSING_RUN_ON_STARTUP` | `false` | trigger processing immediately on boot |
