@@ -19,6 +19,12 @@ type CallInfo struct {
 	Model        string
 	InputTokens  int64
 	OutputTokens int64
+
+	// Set only by a backend other than Claude, which cannot be described from
+	// the Claude settings: who answered, the request it was sent, and its prompt.
+	Provider string
+	Request  any
+	Prompt   *Prompt
 }
 
 func callInfo(entry anthropic.MessageBatchIndividualResponse) CallInfo {
@@ -43,14 +49,15 @@ type Prompt struct {
 	Body string
 }
 
-func newPrompt(body string) Prompt {
+// NewPrompt hashes a prompt body.
+func NewPrompt(body string) Prompt {
 	sum := sha256.Sum256([]byte(body))
 	return Prompt{Hash: hex.EncodeToString(sum[:])[:16], Body: body}
 }
 
 var (
-	extractionPrompt = newPrompt(systemPrompt)
-	filterPrompt     = newPrompt(filterSystemPrompt)
+	extractionPrompt = NewPrompt(systemPrompt)
+	filterPrompt     = NewPrompt(filterSystemPrompt)
 )
 
 // ExtractionPrompt is the system prompt the processing batch runs with.

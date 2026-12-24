@@ -31,7 +31,7 @@ func newTestFilter(t *testing.T, handler http.HandlerFunc) *Filter {
 		},
 	}}
 	f := NewFilter(cfg)
-	f.client.backoff = func(int) time.Duration { return time.Millisecond }
+	f.backoff = func(int) time.Duration { return time.Millisecond }
 	return f
 }
 
@@ -205,5 +205,22 @@ func TestSubmitRefusesAnEmptyBatch(t *testing.T) {
 	f := newTestFilter(t, func(http.ResponseWriter, *http.Request) {})
 	if _, err := f.SubmitFilter(context.Background(), nil); err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+// The admin call log has to show what Jev was asked and what it said.
+func TestResultsDescribeTheirCall(t *testing.T) {
+	f := newTestFilter(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(noulBody(0.9))) })
+	id, err := f.SubmitFilter(context.Background(), []claude.FilterRequest{{RawPostID: 1, PostedAt: time.Now(), Caption: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !OwnsBatch(id) || OwnsBatch("msgbatch_123") {
+		t.Errorf("OwnsBatch does not recognise %q", id)
+	}
+	results, _ := f.FetchFilterResults(context.Background(), id)
+	call := results[0].Call
+	if call.Provider != "jev" || call.ResultType != "succeeded" || call.Raw != noulBody(0.9) || call.InputTokens != 120 || call.Prompt == nil {
+		t.Errorf("call = %+v", call)
 	}
 }

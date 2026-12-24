@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -11,11 +12,15 @@ import (
 )
 
 // Key is one setting an admin may override from the dashboard. Anything not
-// listed here (DATABASE_URL, PORT, ADMIN_API_KEY, CONFIG_ENCRYPTION_KEY,
-// *_RUN_ON_STARTUP) is env only: it is needed before the database is
-// reachable, guards the admin itself, or only matters at boot.
+// listed here (DATABASE_URL, PORT, HTTP_BIND_ADDRESS, ENV, ADMIN_API_KEY,
+// CONFIG_ENCRYPTION_KEY) is env only: it is needed before the database is
+// reachable, or it guards the admin itself.
 //
-// core-api keeps the same list (src/config/config-keys.ts) to validate edits.
+// Every key is read live except *_RUN_ON_STARTUP, which only matters at the
+// next boot.
+//
+// core-api keeps the same list (src/admin/config-keys.ts) to validate edits and
+// to describe each key.
 type Key struct {
 	Name   string
 	Group  string
@@ -60,11 +65,35 @@ var Keys = []Key{
 	{Name: "FILTER_POST_LIMIT", Group: "filter",
 		get: func(c *Configurations) string { return strconv.Itoa(c.LLM.FilterPostLimit) },
 		set: intSetter(func(c *Configurations, n int) { c.LLM.FilterPostLimit = n })},
+	{Name: "FILTER_PROVIDER", Group: "filter",
+		get: func(c *Configurations) string { return c.Filter.Provider },
+		set: func(c *Configurations, v string) error { c.Filter.Provider = strings.ToLower(v); return nil }},
+	{Name: "TYPESAFE_API_KEY", Group: "filter", Secret: true,
+		get: func(c *Configurations) string { return c.Filter.JEV.APIKey },
+		set: func(c *Configurations, v string) error { c.Filter.JEV.APIKey = v; return nil }},
+	{Name: "TYPESAFE_BASE_URL", Group: "filter",
+		get: func(c *Configurations) string { return c.Filter.JEV.BaseURL },
+		set: func(c *Configurations, v string) error { c.Filter.JEV.BaseURL = v; return nil }},
+	{Name: "FILTER_JEV_MODEL", Group: "filter",
+		get: func(c *Configurations) string { return c.Filter.JEV.Model },
+		set: func(c *Configurations, v string) error { c.Filter.JEV.Model = v; return nil }},
+	{Name: "FILTER_JEV_THRESHOLD", Group: "filter",
+		get: func(c *Configurations) string { return strconv.FormatFloat(c.Filter.JEV.Threshold, 'f', -1, 64) },
+		set: floatSetter(func(c *Configurations, f float64) { c.Filter.JEV.Threshold = f })},
+	{Name: "FILTER_JEV_CONCURRENCY", Group: "filter",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Filter.JEV.Concurrency) },
+		set: intSetter(func(c *Configurations, n int) { c.Filter.JEV.Concurrency = n })},
+	{Name: "FILTER_JEV_REQUEST_TIMEOUT", Group: "filter",
+		get: func(c *Configurations) string { return formatDuration(c.Filter.JEV.RequestTimeout) },
+		set: durationSetter(func(c *Configurations, d time.Duration) { c.Filter.JEV.RequestTimeout = d })},
+	{Name: "FILTER_JEV_MAX_RETRIES", Group: "filter",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Filter.JEV.MaxRetries) },
+		set: intSetter(func(c *Configurations, n int) { c.Filter.JEV.MaxRetries = n })},
 	{Name: "BATCH_POLL_INTERVAL", Group: "batch",
-		get: func(c *Configurations) string { return c.LLM.PollInterval.String() },
+		get: func(c *Configurations) string { return formatDuration(c.LLM.PollInterval) },
 		set: durationSetter(func(c *Configurations, d time.Duration) { c.LLM.PollInterval = d })},
 	{Name: "BATCH_POLL_TIMEOUT", Group: "batch",
-		get: func(c *Configurations) string { return c.LLM.PollTimeout.String() },
+		get: func(c *Configurations) string { return formatDuration(c.LLM.PollTimeout) },
 		set: durationSetter(func(c *Configurations, d time.Duration) { c.LLM.PollTimeout = d })},
 
 	{Name: "GEOCODE_BASE_URL", Group: "geocode",
@@ -74,8 +103,29 @@ var Keys = []Key{
 		get: func(c *Configurations) string { return c.Geocode.UserAgent },
 		set: func(c *Configurations, v string) error { c.Geocode.UserAgent = v; return nil }},
 	{Name: "GEOCODE_MIN_INTERVAL", Group: "geocode",
-		get: func(c *Configurations) string { return c.Geocode.MinInterval.String() },
+		get: func(c *Configurations) string { return formatDuration(c.Geocode.MinInterval) },
 		set: durationSetter(func(c *Configurations, d time.Duration) { c.Geocode.MinInterval = d })},
+
+	{Name: "TRANSIT_OVERPASS_URL", Group: "transit",
+		get: func(c *Configurations) string { return c.Transit.OverpassURL },
+		set: func(c *Configurations, v string) error { c.Transit.OverpassURL = v; return nil }},
+	{Name: "TRANSIT_STATION_REFRESH_INTERVAL", Group: "transit",
+		get: func(c *Configurations) string { return formatDuration(c.Transit.StationRefreshInterval) },
+		set: durationSetter(func(c *Configurations, d time.Duration) { c.Transit.StationRefreshInterval = d })},
+	// An empty admin value is meaningful here: it turns OSRM off and goes back
+	// to the straight-line estimate even when the env var is set.
+	{Name: "OSRM_BASE_URL", Group: "transit",
+		get: func(c *Configurations) string { return c.Transit.OSRMBaseURL },
+		set: func(c *Configurations, v string) error { c.Transit.OSRMBaseURL = v; return nil }},
+	{Name: "TRANSIT_MAX_WALK_MIN", Group: "transit",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Transit.MaxWalkMin) },
+		set: intSetter(func(c *Configurations, n int) { c.Transit.MaxWalkMin = n })},
+	{Name: "TRANSIT_STATIONS_PER_VENUE", Group: "transit",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Transit.StationsPerVenue) },
+		set: intSetter(func(c *Configurations, n int) { c.Transit.StationsPerVenue = n })},
+	{Name: "TRANSIT_VENUE_BATCH", Group: "transit",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Transit.VenueBatch) },
+		set: intSetter(func(c *Configurations, n int) { c.Transit.VenueBatch = n })},
 
 	{Name: "CRON_SCHEDULE", Group: "schedule",
 		get: func(c *Configurations) string { return c.IngestionCron.Schedule },
@@ -89,11 +139,31 @@ var Keys = []Key{
 	{Name: "WORKER_CONCURRENCY", Group: "schedule",
 		get: func(c *Configurations) string { return strconv.Itoa(c.IngestionCron.WorkerConcurrency) },
 		set: intSetter(func(c *Configurations, n int) { c.IngestionCron.WorkerConcurrency = n })},
+	{Name: "RUN_ON_STARTUP", Group: "schedule",
+		get: func(c *Configurations) string { return strconv.FormatBool(c.IngestionCron.RunOnStartup) },
+		set: boolSetter(func(c *Configurations, b bool) { c.IngestionCron.RunOnStartup = b })},
+	{Name: "FILTER_RUN_ON_STARTUP", Group: "schedule",
+		get: func(c *Configurations) string { return strconv.FormatBool(c.FilterCron.RunOnStartup) },
+		set: boolSetter(func(c *Configurations, b bool) { c.FilterCron.RunOnStartup = b })},
+	{Name: "PROCESSING_RUN_ON_STARTUP", Group: "schedule",
+		get: func(c *Configurations) string { return strconv.FormatBool(c.ProcessingCron.RunOnStartup) },
+		set: boolSetter(func(c *Configurations, b bool) { c.ProcessingCron.RunOnStartup = b })},
 
 	{Name: "GOOGLE_CHAT_WEBHOOK_URL", Group: "alert", Secret: true,
 		get: func(c *Configurations) string { return c.Alert.GoogleChatWebhookURL },
 		set: func(c *Configurations, v string) error { c.Alert.GoogleChatWebhookURL = v; return nil }},
+
+	{Name: "LLM_LOG_RETENTION_DAYS", Group: "system",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Admin.LLMLogRetentionDays) },
+		set: intSetter(func(c *Configurations, n int) { c.Admin.LLMLogRetentionDays = n })},
+	{Name: "CONFIG_REFRESH_INTERVAL", Group: "system",
+		get: func(c *Configurations) string { return formatDuration(c.Admin.ConfigRefreshInterval) },
+		set: durationSetter(func(c *Configurations, d time.Duration) { c.Admin.ConfigRefreshInterval = d })},
 }
+
+// foreignKeys are app_configs rows core-api reads for itself. They are not
+// ours to apply, and not a problem to report either.
+var foreignKeys = map[string]bool{"NEAR_TRANSIT_WALK_MIN": true}
 
 // LookupKey finds a catalog entry by name.
 func LookupKey(name string) (Key, bool) {
@@ -134,6 +204,40 @@ func intSetter(assign func(*Configurations, int)) func(*Configurations, string) 
 		assign(c, n)
 		return nil
 	}
+}
+
+func floatSetter(assign func(*Configurations, float64)) func(*Configurations, string) error {
+	return func(c *Configurations, v string) error {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("must be a number")
+		}
+		assign(c, f)
+		return nil
+	}
+}
+
+func boolSetter(assign func(*Configurations, bool)) func(*Configurations, string) error {
+	return func(c *Configurations, v string) error {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("must be true or false")
+		}
+		assign(c, b)
+		return nil
+	}
+}
+
+// formatDuration is Duration.String without the zero tail: 720h, not 720h0m0s.
+func formatDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 func durationSetter(assign func(*Configurations, time.Duration)) func(*Configurations, string) error {

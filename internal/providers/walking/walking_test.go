@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"event/ingestion-service/internal/config"
 )
 
 func TestEstimateWalk(t *testing.T) {
@@ -34,5 +36,17 @@ func TestOSRMWalks(t *testing.T) {
 	}
 	if walks[1].Minutes < 1000 {
 		t.Errorf("unreachable should be huge, got %+v", walks[1])
+	}
+}
+
+func TestRouterFollowsLiveConfig(t *testing.T) {
+	store := config.NewStore(&config.Configurations{})
+	router := New(store)
+	if router.Name() != "haversine" {
+		t.Errorf("router = %s without OSRM_BASE_URL, want haversine", router.Name())
+	}
+	store.Set(&config.Configurations{Transit: config.TransitConfigurations{OSRMBaseURL: "http://osrm:5000"}})
+	if router.Name() != "osrm" {
+		t.Errorf("router = %s after OSRM_BASE_URL was set, want osrm", router.Name())
 	}
 }

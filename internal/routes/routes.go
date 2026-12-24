@@ -15,11 +15,11 @@ import (
 	"event/ingestion-service/internal/cron"
 	"event/ingestion-service/internal/logging"
 	"event/ingestion-service/internal/providers/claude"
+	"event/ingestion-service/internal/providers/filterswitch"
 	"event/ingestion-service/internal/providers/geocode"
 	"event/ingestion-service/internal/providers/googlechat"
 	"event/ingestion-service/internal/providers/instagram"
 	"event/ingestion-service/internal/providers/overpass"
-	"event/ingestion-service/internal/providers/typesafe"
 	"event/ingestion-service/internal/providers/walking"
 	"event/ingestion-service/internal/repositories/event"
 	"event/ingestion-service/internal/repositories/filterrun"
@@ -72,11 +72,11 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	instagramProvider := instagram.New(cfg)
 	googleChatProvider := googlechat.New(cfg)
 	claudeProvider := claude.New(cfg)
-	filterProvider := newFilterProvider(cfg)
+	filterProvider := filterswitch.New(cfg)
 	logger.Info(logging.Meta{Message: "filter provider selected", Data: map[string]any{"provider": cfg.Get().Filter.Provider}})
 	geocodeProvider := geocode.New(cfg)
 	overpassProvider := overpass.New(cfg)
-	walkingRouter := walking.New(cfg.Get())
+	walkingRouter := walking.New(cfg)
 
 	// Repository Layer
 	igSourceRepository := igsource.NewRepository(db)
@@ -155,6 +155,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		mux.HandleFunc("GET /api/v1/admin/pipeline/status", pipelineCtrl.Status)
 		mux.HandleFunc("GET /api/v1/admin/config/status", pipelineCtrl.ConfigStatus)
 		mux.HandleFunc("POST /api/v1/admin/config/reload", pipelineCtrl.ReloadConfig)
+		mux.HandleFunc("POST /api/v1/admin/config/secrets/{key}/sealed", pipelineCtrl.SealedSecret)
 		logger.Info(logging.Meta{Message: "Admin routes enabled", Data: map[string]any{"routes": []string{
 			"POST /api/v1/admin/ingestion/trigger",
 			"GET /api/v1/admin/ingestion/runs/{id}",
@@ -166,6 +167,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 			"GET /api/v1/admin/pipeline/status",
 			"GET /api/v1/admin/config/status",
 			"POST /api/v1/admin/config/reload",
+			"POST /api/v1/admin/config/secrets/{key}/sealed",
 		}}})
 	} else {
 		// Registering them unauthenticated would be worse than not having them.
@@ -194,17 +196,4 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		LLMCallRepo:       llmCallRepository,
 		Reloader:          reloader,
 	}
-}
-
-// newFilterProvider picks the is_event backend from FILTER_PROVIDER. Config
-// validation has already rejected any other value.
-//
-// The choice and the JEV settings are env only, so a boot-time snapshot is
-// enough for them. The Claude filter gets the live source itself: its model,
-// token cap and API key are admin-editable.
-func newFilterProvider(cfg config.Source) claude.FilterClient {
-	if snapshot := cfg.Get(); snapshot.Filter.Provider == config.FilterProviderJEV {
-		return typesafe.NewFilter(snapshot)
-	}
-	return claude.NewFilter(cfg)
 }

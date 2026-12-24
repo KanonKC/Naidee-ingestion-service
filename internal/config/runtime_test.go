@@ -26,6 +26,7 @@ func validBase() *Configurations {
 		FilterCron:     FilterCronConfigurations{Schedule: "*/20 * * * *"},
 		ProcessingCron: ProcessingCronConfigurations{Schedule: "*/30 * * * *"},
 		Transit:        TransitConfigurations{OverpassURL: "https://overpass-api.de/api/interpreter", StationRefreshInterval: 720 * time.Hour, MaxWalkMin: 30, StationsPerVenue: 3, VenueBatch: 200},
+		Admin:          AdminConfigurations{ConfigRefreshInterval: time.Minute, LLMLogRetentionDays: 180},
 	}
 }
 
@@ -176,6 +177,100 @@ func TestMask(t *testing.T) {
 	for in, want := range cases {
 		if got := Mask(in); got != want {
 			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestEveryKeyRoundTrips(t *testing.T) {
+	base := validBase()
+	base.Filter.JEV = JEVConfigurations{APIKey: "ts-key", BaseURL: "https://api.typesafe.ai", Model: "jev-1.16.0", Threshold: 0.5, Concurrency: 8, RequestTimeout: 30 * time.Second, MaxRetries: 4}
+	base.Alert.GoogleChatWebhookURL = "https://chat.googleapis.com/x"
+	base.Transit.OSRMBaseURL = "http://osrm:5000"
+
+	seen := map[string]bool{}
+	for _, key := range Keys {
+		if seen[key.Name] {
+			t.Errorf("%s is listed twice", key.Name)
+		}
+		seen[key.Name] = true
+
+		// What the page shows must be a value the page can save back, into the
+		// same field.
+		next := *base
+		if err := key.Apply(&next, key.Value(base)); err != nil {
+			t.Errorf("%s: %q does not apply: %v", key.Name, key.Value(base), err)
+		}
+		if next != *base {
+			t.Errorf("%s: applying its own value changed the configuration", key.Name)
+		}
+	}
+	for _, name := range []string{"DATABASE_URL", "PORT", "HTTP_BIND_ADDRESS", "ENV", "ADMIN_API_KEY", "CONFIG_ENCRYPTION_KEY"} {
+		if seen[name] {
+			t.Errorf("%s must stay env only", name)
+		}
+	}
+}
+
+func TestNewKeysApply(t *testing.T) {
+	base := validBase()
+	base.Transit.OSRMBaseURL = "http://osrm:5000"
+	runtime := NewRuntime(base, rows(
+		StoredValue{Key: "OSRM_BASE_URL", Value: ptr("")},
+		StoredValue{Key: "TRANSIT_STATION_REFRESH_INTERVAL", Value: ptr("168h")},
+		StoredValue{Key: "RUN_ON_STARTUP", Value: ptr("true")},
+		StoredValue{Key: "LLM_LOG_RETENTION_DAYS", Value: ptr("0")},
+		StoredValue{Key: "NEAR_TRANSIT_WALK_MIN", Value: ptr("12")}, // core-api's own
+	))
+	cfg, err := runtime.Reload(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Transit.OSRMBaseURL != "" || cfg.Transit.StationRefreshInterval != 168*time.Hour || !cfg.IngestionCron.RunOnStartup || cfg.Admin.LLMLogRetentionDays != 0 {
+		t.Errorf("overrides not applied: %+v", cfg)
+	}
+	if problems := runtime.Status().Problems; len(problems) != 0 {
+		t.Errorf("problems = %v, want none", problems)
+	}
+}
+
+func TestSwitchingToJEVWithoutItsKeyIsRejected(t *testing.T) {
+	runtime := NewRuntime(validBase(), rows(StoredValue{Key: "FILTER_PROVIDER", Value: ptr("jev")}))
+	if _, err := runtime.Reload(context.Background()); err == nil || !strings.Contains(err.Error(), "TYPESAFE_API_KEY") {
+		t.Fatalf("err = %v, want TYPESAFE_API_KEY to be required", err)
+	}
+}
+
+func TestSealedEnvValue(t *testing.T) {
+	base := validBase()
+	runtime := NewRuntime(base, rows())
+	if _, _, err := runtime.SealedEnvValue("IG_ACCESS_TOKEN"); err == nil {
+		t.Error("sealed a secret without CONFIG_ENCRYPTION_KEY")
+	}
+
+	base.Admin.ConfigEncryptionKey = testKey(t)
+	sealed, ok, err := runtime.SealedEnvValue("IG_ACCESS_TOKEN")
+	if err != nil || !ok || strings.Contains(sealed, "env-token") {
+		t.Fatalf("SealedEnvValue = %q, %v, %v", sealed, ok, err)
+	}
+	if plain, err := DecryptValue(base.Admin.ConfigEncryptionKey, sealed); err != nil || plain != "env-token-1234" {
+		t.Errorf("decrypted = %q, %v", plain, err)
+	}
+
+	if _, ok, err := runtime.SealedEnvValue("TYPESAFE_API_KEY"); ok || err != nil {
+		t.Errorf("unset secret = %v, %v; want not set and no error", ok, err)
+	}
+	for _, name := range []string{"LLM_MODEL", "ADMIN_API_KEY", "CONFIG_ENCRYPTION_KEY", "DATABASE_URL"} {
+		if _, _, err := runtime.SealedEnvValue(name); err != ErrNotSecret {
+			t.Errorf("%s: err = %v, want ErrNotSecret", name, err)
+		}
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	cases := map[time.Duration]string{720 * time.Hour: "720h", 90 * time.Minute: "1h30m", time.Minute: "1m", 30 * time.Second: "30s", 10 * time.Minute: "10m", 90 * time.Second: "1m30s"}
+	for in, want := range cases {
+		if got := formatDuration(in); got != want {
+			t.Errorf("formatDuration(%d) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -55,8 +55,8 @@ func DecryptValue(encodedKey, stored string) (string, error) {
 	return string(plain), nil
 }
 
-// EncryptValue is the inverse of DecryptValue. The service only reads secrets;
-// this exists so tests can prove the format round-trips.
+// EncryptValue is the inverse of DecryptValue. Runtime.SealedEnvValue uses it to
+// hand an env secret to core-api.
 func EncryptValue(encodedKey, plain string) (string, error) {
 	key, err := decodeKey(encodedKey)
 	if err != nil {

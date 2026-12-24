@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 
+	"event/ingestion-service/internal/config"
 	"event/ingestion-service/internal/logging"
 	"event/ingestion-service/internal/providers/claude"
 	"event/ingestion-service/internal/repositories/igrawpost"
@@ -35,9 +36,15 @@ func (s *Service) recordCalls(
 		return
 	}
 
-	prompt := claude.FilterPrompt()
-	if err := s.callLog.EnsurePrompt(ctx, prompt.Hash, "filter", prompt.Body); err != nil {
-		logger.Warn(logging.Meta{Message: "Failed to store filter prompt for call log", Error: err})
+	stored := map[string]bool{}
+	ensurePrompt := func(prompt claude.Prompt) {
+		if stored[prompt.Hash] {
+			return
+		}
+		stored[prompt.Hash] = true
+		if err := s.callLog.EnsurePrompt(ctx, prompt.Hash, "filter", prompt.Body); err != nil {
+			logger.Warn(logging.Meta{Message: "Failed to store filter prompt for call log", Error: err})
+		}
 	}
 
 	cfg := s.cfg()
@@ -49,11 +56,17 @@ func (s *Service) recordCalls(
 	calls := make([]llmcall.CreateLLMCall, 0, len(posts))
 	for _, post := range posts {
 		customID := formatID(post.ID)
+		result, ok := byID[post.ID]
+		prompt := claude.FilterPrompt()
+		if result.Call.Prompt != nil {
+			prompt = *result.Call.Prompt
+		}
+		ensurePrompt(prompt)
 		call := llmcall.CreateLLMCall{
 			Step:       "filter",
 			RunID:      runID,
 			RawPostID:  post.ID,
-			Provider:   "claude",
+			Provider:   config.FilterProviderClaude,
 			Model:      cfg.LLM.FilterModel,
 			BatchID:    &batchID,
 			CustomID:   &customID,
@@ -65,7 +78,11 @@ func (s *Service) recordCalls(
 			},
 		}
 
-		result, ok := byID[post.ID]
+		if result.Call.Provider != "" {
+			call.Provider = result.Call.Provider
+			call.Request = result.Call.Request
+		}
+
 		if !ok {
 			call.Result = llmcall.ResultMissing
 			message := "batch returned no result for this post"
