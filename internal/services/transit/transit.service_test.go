@@ -157,3 +157,28 @@ func TestTagPendingLeavesVenuesPendingWhenRouterFails(t *testing.T) {
 		t.Fatal("venue must stay untagged so the next run retries it")
 	}
 }
+
+func TestTagPendingCountsAnInterchangeAsOneStation(t *testing.T) {
+	now := time.Now()
+	repo := &fakeRepo{last: &now, tagged: map[int64][]transit.VenueStation{}}
+	repo.stations = []transit.Station{
+		{ID: 1, Name: "Siam", Line: "BTS Sukhumvit Line", Lat: 13.7456, Lng: 100.5341},
+		{ID: 2, Name: "Siam", Line: "BTS Silom Line", Lat: 13.7456, Lng: 100.5342},
+		{ID: 3, Name: "National Stadium", Line: "BTS Silom Line", Lat: 13.7456, Lng: 100.5361},
+		{ID: 4, Name: "Chit Lom", Line: "BTS Sukhumvit Line", Lat: 13.7456, Lng: 100.5381},
+		{ID: 5, Name: "Ratchathewi", Line: "BTS Sukhumvit Line", Lat: 13.7456, Lng: 100.5401},
+	}
+	repo.venues = []transit.PinnedVenue{{ID: 1, Lat: 13.7456, Lng: 100.5341}}
+	svc := NewService(cfg(), repo, &fakeRuns{}, &fakeSource{}, walking.Haversine{})
+
+	if _, err := svc.TagPending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, s := range repo.tagged[1] {
+		ids = append(ids, s.StationID)
+	}
+	if fmt.Sprint(ids) != "[1 2 3 4]" {
+		t.Fatalf("want both Siam lines plus the next 2 stations, got %v", ids)
+	}
+}
