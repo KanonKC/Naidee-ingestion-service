@@ -22,11 +22,13 @@ type IgRawPostRepository interface {
 
 type EventRepository interface {
 	Upsert(ctx context.Context, request event.UpsertEvent) error
-	SetVenue(ctx context.Context, rawPostID int64, venueID int64) error
+	SetVenue(ctx context.Context, rawPostID int64, venueID int64, detailText *string) error
 }
 
 type VenueRepository interface {
-	FindByNormalizedName(ctx context.Context, nameNormalized string) (*venue.Venue, error)
+	FindByNormalizedName(ctx context.Context, nameNormalized string) (*venue.Match, error)
+	FindCovering(ctx context.Context, lat, lng float64, defaultRadiusM int) (*venue.Nearby, error)
+	CreateAlias(ctx context.Context, request venue.CreateAlias) error
 	Create(ctx context.Context, request venue.CreateVenue) (int64, error)
 }
 

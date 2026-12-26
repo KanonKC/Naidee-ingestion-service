@@ -312,12 +312,18 @@ func (stubIgRawPostRepo) MarkProcessed(context.Context, int64) error { return ni
 
 type stubEventRepo struct{}
 
-func (stubEventRepo) Upsert(context.Context, event.UpsertEvent) error { return nil }
-func (stubEventRepo) SetVenue(context.Context, int64, int64) error    { return nil }
+func (stubEventRepo) Upsert(context.Context, event.UpsertEvent) error       { return nil }
+func (stubEventRepo) SetVenue(context.Context, int64, int64, *string) error { return nil }
 
 type stubVenueRepo struct{}
 
-func (stubVenueRepo) FindByNormalizedName(context.Context, string) (*venue.Venue, error) {
+func (stubVenueRepo) FindCovering(context.Context, float64, float64, int) (*venue.Nearby, error) {
+	return nil, nil
+}
+
+func (stubVenueRepo) CreateAlias(context.Context, venue.CreateAlias) error { return nil }
+
+func (stubVenueRepo) FindByNormalizedName(context.Context, string) (*venue.Match, error) {
 	return nil, nil
 }
 func (stubVenueRepo) Create(context.Context, venue.CreateVenue) (int64, error) { return 1, nil }

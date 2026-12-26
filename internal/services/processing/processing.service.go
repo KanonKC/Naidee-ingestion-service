@@ -408,7 +408,7 @@ func (s *Service) applyResult(
 	// Only a real event earns a venue lookup. Geocoding a non-event would spend
 	// a rate-limited call on a place nobody will ever look for.
 	if result.IsEvent && result.VenueName != nil && *result.VenueName != "" {
-		venueID, geocoded, err := s.resolveVenue(ctx, logger, *result.VenueName, result.VenueNameTH)
+		resolved, err := s.resolveVenue(ctx, logger, *result.VenueName, result.VenueNameTH)
 		if err != nil {
 			// The event row is already written and is useful without a venue,
 			// so this is a warning and the post still counts as processed.
@@ -417,15 +417,15 @@ func (s *Service) applyResult(
 				Data:    map[string]any{"raw_post_id": result.RawPostID, "venue_name": *result.VenueName},
 				Error:   err,
 			})
-		} else if venueID != 0 {
-			if err := s.eventRepo.SetVenue(ctx, result.RawPostID, venueID); err != nil {
+		} else if resolved != nil {
+			if err := s.eventRepo.SetVenue(ctx, result.RawPostID, resolved.venueID, resolved.detailText); err != nil {
 				logger.Warn(logging.Meta{
 					Message: "Failed to attach venue to event",
-					Data:    map[string]any{"raw_post_id": result.RawPostID, "venue_id": venueID},
+					Data:    map[string]any{"raw_post_id": result.RawPostID, "venue_id": resolved.venueID},
 					Error:   err,
 				})
 			}
-			if geocoded {
+			if resolved.geocoded {
 				counters.eventsGeocoded++
 			}
 		}

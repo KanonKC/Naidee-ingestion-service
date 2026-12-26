@@ -85,13 +85,18 @@ func (r *Repository) Upsert(ctx context.Context, request UpsertEvent) error {
 	return nil
 }
 
-// SetVenue attaches a resolved venue to an already-written event.
-func (r *Repository) SetVenue(ctx context.Context, rawPostID int64, venueID int64) error {
+// SetVenue attaches a resolved venue to an already-written event. detailText is
+// the place inside the venue the post named, if any; it never replaces a detail
+// the post itself gave.
+func (r *Repository) SetVenue(ctx context.Context, rawPostID int64, venueID int64, detailText *string) error {
 	logger := r.logger.SetContext("repository.event.setVenue", logging.SetContextOptions{Silent: true})
 
-	const query = `UPDATE events SET venue_id = $2 WHERE raw_post_id = $1`
+	const query = `
+		UPDATE events
+		SET venue_id = $2, address_detail = COALESCE(address_detail, $3)
+		WHERE raw_post_id = $1`
 
-	if _, err := r.db.Exec(ctx, query, rawPostID, venueID); err != nil {
+	if _, err := r.db.Exec(ctx, query, rawPostID, venueID, detailText); err != nil {
 		logger.Error(logging.Meta{
 			Message: "Failed to attach venue to event",
 			Data:    map[string]any{"raw_post_id": rawPostID, "venue_id": venueID},

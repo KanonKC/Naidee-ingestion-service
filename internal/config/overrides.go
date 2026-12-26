@@ -105,6 +105,9 @@ var Keys = []Key{
 	{Name: "GEOCODE_MIN_INTERVAL", Group: "geocode",
 		get: func(c *Configurations) string { return formatDuration(c.Geocode.MinInterval) },
 		set: durationSetter(func(c *Configurations, d time.Duration) { c.Geocode.MinInterval = d })},
+	{Name: "VENUE_DEFAULT_RADIUS_M", Group: "geocode",
+		get: func(c *Configurations) string { return strconv.Itoa(c.Geocode.VenueDefaultRadiusM) },
+		set: intSetter(func(c *Configurations, n int) { c.Geocode.VenueDefaultRadiusM = n })},
 
 	{Name: "TRANSIT_OVERPASS_URL", Group: "transit",
 		get: func(c *Configurations) string { return c.Transit.OverpassURL },

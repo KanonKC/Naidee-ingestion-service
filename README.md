@@ -178,6 +178,7 @@ Everything comes from one environment and is validated at startup — a missing 
 | `GEOCODE_BASE_URL` | `https://nominatim.openstreetmap.org` | |
 | `GEOCODE_USER_AGENT` | | required; Nominatim blocks unidentified clients |
 | `GEOCODE_MIN_INTERVAL` | `1s` | |
+| `VENUE_DEFAULT_RADIUS_M` | `10` | a new location this close to a venue without its own radius counts as that venue. 0 to 500; stay under 15, different places can be that close |
 | `FILTER_CRON_SCHEDULE` | `*/20 * * * *` | filter cron, every 20 minutes — the gate everything else queues behind |
 | `FILTER_RUN_ON_STARTUP` | `false` | trigger filter immediately on boot |
 | `TRANSIT_OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | station list source; User-Agent is `GEOCODE_USER_AGENT` |
@@ -451,11 +452,20 @@ Two ordering rules carry most of the correctness:
 - **Results are written the moment they are fetched.** Batch results expire after 29 days, and a `batch_id` parked in a table with nobody fetching it is a slow data leak. There is deliberately no "fetch a previous run's results later" path.
 - **`processed_at` is stamped last.** A failure anywhere above it leaves the post pending, so the next run retries it. A post can be processed twice; it can never be silently dropped.
 
-## Venue matching (and its known limitation)
+## Venue matching
 
-This phase does **exact matching on a normalised name only**. `normalizeVenueName` lowercases, collapses whitespace and trims trailing punctuation — enough to unify `BACC`, `bacc` and `BACC  `, and deliberately not enough to unify `BACC` with `หอศิลป์กรุงเทพ`.
+A name from a post is resolved in this order, and only the last step creates a row:
 
-Those two are the same building and **will become two rows in `venues`**. That is accepted for now: fuzzy matching is a later phase, and merging the duplicates then is a backfill that does not disturb existing data. `internal/services/processing/venue_test.go` pins this behaviour so the limitation stays a decision rather than a surprise.
+1. **Name**: exact match on `venues.name_normalized`.
+2. **Another name**: exact match on `venue_aliases.name_normalized`. Aliases come from earlier location matches, and from renames and merges in the admin.
+3. **Location**: the name is geocoded, and if the point lies within a venue's radius it is that venue, the nearest one when several cover it. The radius is `venues.radius_m`, set per venue in the admin, or `VENUE_DEFAULT_RADIUS_M`. The name is then saved as an alias, so it is never geocoded again.
+4. **New venue**: nothing covers the point, or there is no point.
+
+When the match is a place inside the venue (further away than the default radius and really named differently, such as a cinema in a mall), its name is kept in `venue_aliases.detail_text` and fills `events.address_detail` where the post gives no detail of its own.
+
+`normalizeVenueName` lowercases, collapses whitespace and trims trailing punctuation: enough to unify `BACC`, `bacc` and `BACC  `, and deliberately not enough to unify `BACC` with `หอศิลป์กรุงเทพ`. Names that cannot be geocoded therefore still become separate rows; merge them in the admin. Changing this function needs the same change in Core-Service (`src/libs/venue-merge.ts`).
+
+Merging rows that already exist is Core-Service's job (`npm run venues:merge` there).
 
 ## Geocoding
 
