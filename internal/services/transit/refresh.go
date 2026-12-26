@@ -72,14 +72,14 @@ func (s *Service) refreshWithID(ctx context.Context, runID int64) {
 	logger.Info(logging.Meta{Message: "station refresh started"})
 
 	finish := transitrun.FinishTransitRun{ID: runID, Status: transitrun.StatusCompleted}
-	rows, fetched, err := s.fetchStations(ctx)
+	rows, links, fetched, err := s.fetchStations(ctx)
 	finish.StationsFetched = fetched
 	if err == nil {
-		logger.Info(logging.Meta{Message: "stations fetched", Data: map[string]any{"stations": fetched}})
+		logger.Info(logging.Meta{Message: "stations fetched", Data: map[string]any{"stations": fetched, "links": len(links)}})
 		// Not while a tagging pass is going: it would stamp venues as matched
 		// against the list this is about to replace.
 		s.stationsMu.Lock()
-		err = s.repo.ReplaceStations(ctx, rows)
+		err = s.repo.ReplaceStations(ctx, rows, links)
 		s.stationsMu.Unlock()
 	}
 	if err != nil {
@@ -98,15 +98,17 @@ func (s *Service) refreshWithID(ctx context.Context, runID int64) {
 	}
 }
 
-// fetchStations pulls the list from Overpass and refuses an answer too small
-// to be the whole network. The count is returned even then, for the run row.
-func (s *Service) fetchStations(ctx context.Context) ([]transit.UpsertStation, int, error) {
-	fetched, err := s.source.FetchStations(ctx)
+// fetchStations pulls the network from Overpass and refuses an answer too
+// small to be the whole network. The count is returned even then, for the run
+// row. Alongside the stations come the links between them (see networkLinks).
+func (s *Service) fetchStations(ctx context.Context) ([]transit.UpsertStation, []transit.UpsertLink, int, error) {
+	network, err := s.source.FetchNetwork(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
+	fetched := network.Stations
 	if len(fetched) < minStations {
-		return nil, len(fetched), fmt.Errorf("overpass returned only %d stations (want at least %d), keeping the stored list", len(fetched), minStations)
+		return nil, nil, len(fetched), fmt.Errorf("overpass returned only %d stations (want at least %d), keeping the stored list", len(fetched), minStations)
 	}
 
 	rows := make([]transit.UpsertStation, 0, len(fetched))
@@ -115,5 +117,5 @@ func (s *Service) fetchStations(ctx context.Context) ([]transit.UpsertStation, i
 			OSMID: st.OSMID, Name: st.Name, NameTH: st.NameTH, Line: st.Line, Lat: st.Lat, Lng: st.Lng,
 		})
 	}
-	return rows, len(fetched), nil
+	return rows, networkLinks(network), len(fetched), nil
 }

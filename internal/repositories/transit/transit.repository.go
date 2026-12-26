@@ -33,11 +33,12 @@ func (r *Repository) LastRefreshedAt(ctx context.Context) (*time.Time, error) {
 	return last, nil
 }
 
-// ReplaceStations makes transit_stations equal to stations in one transaction:
-// upsert every station, delete the ones OSM no longer lists (their
-// venue_transit rows go with them by cascade), then clear every venue's
-// transit_tagged_at so the next pass re-matches against the new list.
-func (r *Repository) ReplaceStations(ctx context.Context, stations []UpsertStation) error {
+// ReplaceStations makes transit_stations equal to stations and transit_links
+// equal to links in one transaction: upsert every station, delete the ones OSM
+// no longer lists (their venue_transit and transit_links rows go with them by
+// cascade), rewrite every link, then clear every venue's transit_tagged_at so
+// the next pass re-matches against the new list.
+func (r *Repository) ReplaceStations(ctx context.Context, stations []UpsertStation, links []UpsertLink) error {
 	logger := r.logger.SetContext("repository.transit.replaceStations", logging.SetContextOptions{Silent: true})
 
 	tx, err := r.db.Begin(ctx)
@@ -68,6 +69,25 @@ func (r *Repository) ReplaceStations(ctx context.Context, stations []UpsertStati
 
 	if _, err := tx.Exec(ctx, `DELETE FROM transit_stations WHERE refreshed_at < $1`, refreshedAt); err != nil {
 		return fmt.Errorf("delete stale stations: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM transit_links`); err != nil {
+		return fmt.Errorf("clear station links: %w", err)
+	}
+	// A link whose end is not among the stations just written matches no row
+	// and is dropped, rather than failing the whole refresh.
+	const insertLink = `
+		INSERT INTO transit_links (from_station_id, to_station_id, kind, distance_m)
+		SELECT f.id, t.id, $5, $6
+		FROM transit_stations f, transit_stations t
+		WHERE f.osm_id = $1 AND f.line = $2 AND t.osm_id = $3 AND t.line = $4
+		ON CONFLICT (from_station_id, to_station_id) DO NOTHING`
+	linkBatch := &pgx.Batch{}
+	for _, l := range links {
+		linkBatch.Queue(insertLink, l.FromOSMID, l.FromLine, l.ToOSMID, l.ToLine, l.Kind, l.DistanceM)
+	}
+	if err := tx.SendBatch(ctx, linkBatch).Close(); err != nil {
+		logger.Error(logging.Meta{Message: "Failed to insert station links", Error: err})
+		return fmt.Errorf("insert station links: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE venues SET transit_tagged_at = NULL WHERE transit_tagged_at IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue venues for retagging: %w", err)

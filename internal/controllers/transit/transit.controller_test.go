@@ -34,9 +34,9 @@ func (*stubRuns) Get(_ context.Context, id int64) (*transitrun.TransitRun, error
 // blockedSource keeps the refresh open until the test ends.
 type blockedSource struct{}
 
-func (blockedSource) FetchStations(ctx context.Context) ([]overpass.Station, error) {
+func (blockedSource) FetchNetwork(ctx context.Context) (overpass.Network, error) {
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return overpass.Network{}, ctx.Err()
 }
 
 func TestTransitRoutes(t *testing.T) {
