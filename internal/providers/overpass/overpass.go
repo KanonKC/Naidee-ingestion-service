@@ -46,7 +46,7 @@ out body;`, bangkokBBox)
 
 // StationSource is what the transit tagger needs from OpenStreetMap.
 type StationSource interface {
-	FetchStations(ctx context.Context) ([]Station, error)
+	FetchNetwork(ctx context.Context) (Network, error)
 }
 
 // Client is the Overpass API client.
@@ -66,17 +66,17 @@ func New(cfg config.Source) *Client {
 	}
 }
 
-// FetchStations runs the station query and folds the result into one Station
-// per line per station name.
-func (c *Client) FetchStations(ctx context.Context) ([]Station, error) {
-	logger := c.logger.SetContext("provider.overpass.fetchStations", logging.SetContextOptions{Silent: true})
+// FetchNetwork runs the station query and folds the result into one Station
+// per line per station name, plus the links between neighbouring stations.
+func (c *Client) FetchNetwork(ctx context.Context) (Network, error) {
+	logger := c.logger.SetContext("provider.overpass.fetchNetwork", logging.SetContextOptions{Silent: true})
 
 	form := url.Values{}
 	form.Set("data", stationQuery)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg().Transit.OverpassURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, fmt.Errorf("build overpass request: %w", err)
+		return Network{}, fmt.Errorf("build overpass request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// Same etiquette as Nominatim: identify ourselves.
@@ -85,20 +85,20 @@ func (c *Client) FetchStations(ctx context.Context) ([]Station, error) {
 
 	res, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("overpass request failed: %w", err)
+		return Network{}, fmt.Errorf("overpass request failed: %w", err)
 	}
 	defer res.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("read overpass response: %w", err)
+		return Network{}, fmt.Errorf("read overpass response: %w", err)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		logger.Warn(logging.Meta{Message: "overpass request rejected", Data: map[string]any{"status": res.StatusCode}})
-		return nil, fmt.Errorf("overpass responded with HTTP %d", res.StatusCode)
+		return Network{}, fmt.Errorf("overpass responded with HTTP %d", res.StatusCode)
 	}
 
-	return ParseStations(body)
+	return ParseNetwork(body)
 }
 
 func (c *Client) cfg() *config.Configurations { return c.src.Get() }

@@ -35,9 +35,9 @@ func (f *fakeRuns) Get(context.Context, int64) (*transitrun.TransitRun, error) {
 
 type blockingSource struct{ release chan struct{} }
 
-func (b blockingSource) FetchStations(context.Context) ([]overpass.Station, error) {
+func (b blockingSource) FetchNetwork(context.Context) (overpass.Network, error) {
 	<-b.release
-	return manyStations(150), nil
+	return overpass.Network{Stations: manyStations(150)}, nil
 }
 
 func waitIdle(t *testing.T, svc *Service) {

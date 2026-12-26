@@ -19,11 +19,13 @@ type fakeRepo struct {
 	venues   []transit.PinnedVenue
 	tagged   map[int64][]transit.VenueStation
 	replaced int
+	links    []transit.UpsertLink
 }
 
 func (f *fakeRepo) LastRefreshedAt(context.Context) (*time.Time, error) { return f.last, nil }
-func (f *fakeRepo) ReplaceStations(_ context.Context, rows []transit.UpsertStation) error {
+func (f *fakeRepo) ReplaceStations(_ context.Context, rows []transit.UpsertStation, links []transit.UpsertLink) error {
 	f.replaced++
+	f.links = links
 	f.stations = nil
 	for i, r := range rows {
 		f.stations = append(f.stations, transit.Station{ID: int64(i + 1), Name: r.Name, Line: r.Line, Lat: r.Lat, Lng: r.Lng})
@@ -58,13 +60,14 @@ func (f *fakeRepo) SetVenueStations(_ context.Context, id int64, s []transit.Ven
 
 type fakeSource struct {
 	stations []overpass.Station
+	links    []overpass.Link
 	err      error
 	calls    int
 }
 
-func (f *fakeSource) FetchStations(context.Context) ([]overpass.Station, error) {
+func (f *fakeSource) FetchNetwork(context.Context) (overpass.Network, error) {
 	f.calls++
-	return f.stations, f.err
+	return overpass.Network{Stations: f.stations, Links: f.links}, f.err
 }
 
 type failingRouter struct{}

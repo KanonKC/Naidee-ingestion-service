@@ -144,11 +144,11 @@ func (s *Service) refreshIfStale(ctx context.Context, logger *logging.TLogger) (
 		return false, nil
 	}
 
-	rows, _, err := s.fetchStations(ctx)
+	rows, links, _, err := s.fetchStations(ctx)
 	if err != nil {
 		return false, err
 	}
-	if err := s.repo.ReplaceStations(ctx, rows); err != nil {
+	if err := s.repo.ReplaceStations(ctx, rows, links); err != nil {
 		return false, err
 	}
 	logger.Info(logging.Meta{Message: "station list refreshed", Data: map[string]any{"stations": len(rows)}})

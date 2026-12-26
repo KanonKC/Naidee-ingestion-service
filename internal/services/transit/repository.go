@@ -13,7 +13,7 @@ import (
 // tagging logic is testable without a database.
 type Repository interface {
 	LastRefreshedAt(ctx context.Context) (*time.Time, error)
-	ReplaceStations(ctx context.Context, stations []transit.UpsertStation) error
+	ReplaceStations(ctx context.Context, stations []transit.UpsertStation, links []transit.UpsertLink) error
 	ListStations(ctx context.Context) ([]transit.Station, error)
 	ListPinnedVenues(ctx context.Context, afterID int64, limit int) ([]transit.PinnedVenue, error)
 	ListUntaggedVenues(ctx context.Context, limit int) ([]transit.PinnedVenue, error)

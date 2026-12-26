@@ -19,6 +19,22 @@ type Station struct {
 	Lng    float64
 }
 
+// Link says two stations are next to each other on one line: a train runs
+// between them without stopping. Stations are named by their (OSMID, Line)
+// key, the same key transit_stations is unique on. A pair is listed once,
+// whichever direction the route ran.
+type Link struct {
+	Line      string
+	FromOSMID int64
+	ToOSMID   int64
+}
+
+// Network is the station list plus the order the lines run in.
+type Network struct {
+	Stations []Station
+	Links    []Link
+}
+
 type response struct {
 	Elements []element `json:"elements"`
 }
@@ -46,9 +62,23 @@ type member struct {
 // railway=station node when the route lists one, otherwise the lowest node id
 // (stable across refreshes, which is what the (osm_id, line) key needs).
 func ParseStations(body []byte) ([]Station, error) {
+	network, err := ParseNetwork(body)
+	if err != nil {
+		return nil, err
+	}
+	return network.Stations, nil
+}
+
+// ParseNetwork is ParseStations plus the links between consecutive stops.
+//
+// Each route relation lists its stops in running order, so every two
+// neighbouring stops on it are a link. A stop with no name is skipped (it is
+// not a station either), which joins the stops on each side of it: the line
+// stays connected, with one longer hop instead of two short ones.
+func ParseNetwork(body []byte) (Network, error) {
 	var parsed response
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode overpass response: %w", err)
+		return Network{}, fmt.Errorf("decode overpass response: %w", err)
 	}
 
 	nodes := map[int64]element{}
@@ -80,6 +110,9 @@ func ParseStations(body []byte) ([]Station, error) {
 	}
 	groups := map[string]*group{}
 	var order []string
+	type keyPair struct{ a, b string }
+	pairSeen := map[keyPair]bool{}
+	var pairs []keyPair
 
 	for _, route := range routes {
 		line := masterOf[route.ID]
@@ -90,6 +123,7 @@ func ParseStations(body []byte) ([]Station, error) {
 			continue
 		}
 
+		prevKey := ""
 		for _, m := range route.Members {
 			if m.Type != "node" || !isStopRole(m.Role) {
 				continue
@@ -110,6 +144,17 @@ func ParseStations(body []byte) ([]Station, error) {
 				groups[key] = g
 				order = append(order, key)
 			}
+			if prevKey != "" && prevKey != key {
+				pair := keyPair{prevKey, key}
+				if pair.b < pair.a {
+					pair = keyPair{key, prevKey}
+				}
+				if !pairSeen[pair] {
+					pairSeen[pair] = true
+					pairs = append(pairs, pair)
+				}
+			}
+			prevKey = key
 			if g.nodeSeen[node.ID] {
 				continue // the opposite-direction route lists the same node
 			}
@@ -145,7 +190,23 @@ func ParseStations(body []byte) ([]Station, error) {
 		}
 		return stations[i].Name < stations[j].Name
 	})
-	return stations, nil
+
+	// OSM ids are only final once every route has been folded.
+	links := make([]Link, 0, len(pairs))
+	for _, p := range pairs {
+		from, to := groups[p.a].station, groups[p.b].station
+		links = append(links, Link{Line: from.Line, FromOSMID: from.OSMID, ToOSMID: to.OSMID})
+	}
+	sort.SliceStable(links, func(i, j int) bool {
+		if links[i].Line != links[j].Line {
+			return links[i].Line < links[j].Line
+		}
+		if links[i].FromOSMID != links[j].FromOSMID {
+			return links[i].FromOSMID < links[j].FromOSMID
+		}
+		return links[i].ToOSMID < links[j].ToOSMID
+	})
+	return Network{Stations: stations, Links: links}, nil
 }
 
 // isStopRole keeps the members that mark where a train stops. Platforms are

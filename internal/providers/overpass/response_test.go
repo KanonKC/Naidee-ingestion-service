@@ -58,3 +58,59 @@ func TestParseStations(t *testing.T) {
 		t.Error("Thai-only name should fill NameTH")
 	}
 }
+
+func TestParseNetworkLinks(t *testing.T) {
+	network, err := ParseNetwork([]byte(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Route 10 runs Siam (folded to node 4) -> Mo Chit (node 3). Route 11 only
+	// lists two Siam nodes, which are one station and so no link.
+	if len(network.Links) != 1 {
+		t.Fatalf("want 1 link, got %+v", network.Links)
+	}
+	l := network.Links[0]
+	if l.Line != "BTS Sukhumvit Line" {
+		t.Errorf("link line = %q", l.Line)
+	}
+	ends := map[int64]bool{l.FromOSMID: true, l.ToOSMID: true}
+	if !ends[4] || !ends[3] {
+		t.Errorf("want a link between Siam (4) and Mo Chit (3), got %+v", l)
+	}
+}
+
+const unnamedFixture = `{"elements":[
+ {"type":"relation","id":30,"tags":{"type":"route","route":"subway","name":"BTS Silom Line: National Stadium => Bang Wa"},
+  "members":[{"type":"node","ref":1,"role":"stop"},{"type":"node","ref":2,"role":"stop"},{"type":"node","ref":3,"role":"stop"},{"type":"node","ref":4,"role":"stop"}]},
+ {"type":"relation","id":31,"tags":{"type":"route","route":"subway","name":"BTS Silom Line: Bang Wa => National Stadium"},
+  "members":[{"type":"node","ref":4,"role":"stop"},{"type":"node","ref":3,"role":"stop"},{"type":"node","ref":2,"role":"stop"},{"type":"node","ref":1,"role":"stop"}]},
+ {"type":"node","id":1,"lat":13.746,"lon":100.529,"tags":{"name:en":"National Stadium"}},
+ {"type":"node","id":2,"lat":13.745,"lon":100.534,"tags":{"name:en":"Siam"}},
+ {"type":"node","id":3,"lat":13.739,"lon":100.539,"tags":{"public_transport":"stop_position"}},
+ {"type":"node","id":4,"lat":13.728,"lon":100.534,"tags":{"name:en":"Sala Daeng"}}
+]}`
+
+func TestParseNetworkSkipsUnnamedStops(t *testing.T) {
+	network, err := ParseNetwork([]byte(unnamedFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(network.Stations) != 3 {
+		t.Fatalf("want 3 named stations, got %+v", network.Stations)
+	}
+	// Both directions describe the same two hops; the unnamed stop between
+	// Siam and Sala Daeng joins them into one.
+	want := map[[2]int64]bool{{1, 2}: true, {2, 4}: true}
+	if len(network.Links) != len(want) {
+		t.Fatalf("want %d links, got %+v", len(want), network.Links)
+	}
+	for _, l := range network.Links {
+		a, b := l.FromOSMID, l.ToOSMID
+		if a > b {
+			a, b = b, a
+		}
+		if !want[[2]int64{a, b}] {
+			t.Errorf("unexpected link %+v", l)
+		}
+	}
+}

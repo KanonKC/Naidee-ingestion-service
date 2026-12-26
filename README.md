@@ -34,7 +34,7 @@ This exists to keep the expensive prompt off posts that were never events. Witho
 
 **Transit tagging** — the last step of every processing run, and the data behind the "near BTS/MRT" filter:
 
-1. If `transit_stations` is empty or older than `TRANSIT_STATION_REFRESH_INTERVAL` (30 days by default), pull every Bangkok urban rail line from OpenStreetMap via Overpass (BTS, MRT, Gold, Yellow, Pink, Airport Rail Link, SRT Red) and replace the table. An answer with fewer than 100 stations is treated as broken and the stored list is kept. A refresh clears every `venues.transit_tagged_at`, so all venues are re-matched.
+1. If `transit_stations` is empty or older than `TRANSIT_STATION_REFRESH_INTERVAL` (30 days by default), pull every Bangkok urban rail line from OpenStreetMap via Overpass (BTS, MRT, Gold, Yellow, Pink, Airport Rail Link, SRT Red) and replace the table. The same refresh rewrites `transit_links`: a `ride` link for each pair of neighbouring stops on a route (a stop with no name is skipped, so its neighbours are joined) and a `transfer` link for each pair of stations on different lines within 400 m. An answer with fewer than 100 stations is treated as broken and the stored list is kept. A refresh clears every `venues.transit_tagged_at`, so all venues are re-matched.
 2. For up to `TRANSIT_VENUE_BATCH` venues with a pin and `transit_tagged_at IS NULL`, store the `TRANSIT_STATIONS_PER_VENUE` closest stations within `TRANSIT_MAX_WALK_MIN` in `venue_transit`, then stamp `transit_tagged_at`. A fresh deploy has every venue at NULL, so the first runs are the backfill.
 3. Walking time comes from a self-hosted OSRM (foot profile) when `OSRM_BASE_URL` is set. Without it, it is estimated as straight-line distance x 1.3 at 80 m/min. If OSRM fails, the pass stops and the remaining venues are retried next run.
 
@@ -110,7 +110,7 @@ internal/repositories/igrawpost/       ig_raw_posts — Upsert (ingestion) + Lis
 internal/repositories/ingestionrun/    ingestion_runs audit log
 internal/repositories/event/           events upsert
 internal/repositories/venue/           venues lookup and insert
-internal/repositories/transit/         transit_stations, venue_transit, venues.transit_tagged_at
+internal/repositories/transit/         transit_stations, transit_links, venue_transit, venues.transit_tagged_at
 internal/repositories/walkingrun/      walking_runs audit log (on-demand walking recalculation)
 internal/repositories/transitrun/      transit_runs audit log (on-demand station refresh)
 internal/repositories/filterrun/       filter_runs audit log
