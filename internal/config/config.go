@@ -113,6 +113,10 @@ type GeocodeConfigurations struct {
 	// MinInterval is the client-side rate limit. The public instance allows one
 	// request per second and blocks IPs that go faster.
 	MinInterval time.Duration
+	// VenueDefaultRadiusM is how close, in metres, a new location must be to an
+	// existing venue to count as that venue, for venues without a radius_m of
+	// their own. Keep it small: different places can be 15 m apart.
+	VenueDefaultRadiusM int
 }
 
 // TransitConfigurations drives the BTS/MRT station tagging that runs at the end

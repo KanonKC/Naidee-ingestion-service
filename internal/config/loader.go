@@ -115,6 +115,8 @@ func parse() (*Configurations, error) {
 			BaseURL:     envString("GEOCODE_BASE_URL", "https://nominatim.openstreetmap.org"),
 			UserAgent:   os.Getenv("GEOCODE_USER_AGENT"),
 			MinInterval: envDuration("GEOCODE_MIN_INTERVAL", time.Second),
+
+			VenueDefaultRadiusM: envInt("VENUE_DEFAULT_RADIUS_M", 10),
 		},
 		Transit: TransitConfigurations{
 			OverpassURL:            envString("TRANSIT_OVERPASS_URL", "https://overpass-api.de/api/interpreter"),
@@ -272,6 +274,9 @@ func (c *Configurations) validate() error {
 	}
 	if c.Geocode.MinInterval < time.Second && strings.Contains(c.Geocode.BaseURL, "nominatim.openstreetmap.org") {
 		problems = append(problems, "GEOCODE_MIN_INTERVAL must be >= 1s against the public Nominatim instance")
+	}
+	if c.Geocode.VenueDefaultRadiusM < 0 || c.Geocode.VenueDefaultRadiusM > 500 {
+		problems = append(problems, "VENUE_DEFAULT_RADIUS_M must be between 0 and 500")
 	}
 	if c.Transit.OverpassURL == "" {
 		problems = append(problems, "TRANSIT_OVERPASS_URL is required")

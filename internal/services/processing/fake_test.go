@@ -24,7 +24,7 @@ func testConfig() *config.Configurations {
 			PollInterval: time.Millisecond,
 			PollTimeout:  time.Second,
 		},
-		Geocode: config.GeocodeConfigurations{MinInterval: 0},
+		Geocode: config.GeocodeConfigurations{MinInterval: 0, VenueDefaultRadiusM: 10},
 	}
 }
 
@@ -77,10 +77,11 @@ type fakeEventRepo struct {
 	mu      sync.Mutex
 	upserts map[int64]event.UpsertEvent
 	venues  map[int64]int64
+	details map[int64]*string
 }
 
 func newFakeEventRepo() *fakeEventRepo {
-	return &fakeEventRepo{upserts: map[int64]event.UpsertEvent{}, venues: map[int64]int64{}}
+	return &fakeEventRepo{upserts: map[int64]event.UpsertEvent{}, venues: map[int64]int64{}, details: map[int64]*string{}}
 }
 
 func (f *fakeEventRepo) Upsert(_ context.Context, request event.UpsertEvent) error {
@@ -90,10 +91,11 @@ func (f *fakeEventRepo) Upsert(_ context.Context, request event.UpsertEvent) err
 	return nil
 }
 
-func (f *fakeEventRepo) SetVenue(_ context.Context, rawPostID int64, venueID int64) error {
+func (f *fakeEventRepo) SetVenue(_ context.Context, rawPostID int64, venueID int64, detailText *string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.venues[rawPostID] = venueID
+	f.details[rawPostID] = detailText
 	return nil
 }
 
@@ -108,16 +110,22 @@ func (f *fakeEventRepo) get(rawPostID int64) (event.UpsertEvent, bool) {
 
 type fakeVenueRepo struct {
 	mu      sync.Mutex
-	byName  map[string]*venue.Venue
+	byName  map[string]*venue.Match
 	nextID  int64
 	creates []venue.CreateVenue
+
+	// covering is what FindCovering answers; radii records what it was asked.
+	covering *venue.Nearby
+	radii    []int
+	aliases  []venue.CreateAlias
+	aliasErr error
 }
 
 func newFakeVenueRepo() *fakeVenueRepo {
-	return &fakeVenueRepo{byName: map[string]*venue.Venue{}, nextID: 1}
+	return &fakeVenueRepo{byName: map[string]*venue.Match{}, nextID: 1}
 }
 
-func (f *fakeVenueRepo) FindByNormalizedName(_ context.Context, nameNormalized string) (*venue.Venue, error) {
+func (f *fakeVenueRepo) FindByNormalizedName(_ context.Context, nameNormalized string) (*venue.Match, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.byName[nameNormalized], nil
@@ -134,15 +142,26 @@ func (f *fakeVenueRepo) Create(_ context.Context, request venue.CreateVenue) (in
 	id := f.nextID
 	f.nextID++
 	f.creates = append(f.creates, request)
-	f.byName[request.NameNormalized] = &venue.Venue{
-		ID:             id,
-		Name:           request.Name,
-		NameNormalized: request.NameNormalized,
-		Lat:            request.Lat,
-		Lng:            request.Lng,
-		GeocodedAt:     request.GeocodedAt,
-	}
+	f.byName[request.NameNormalized] = &venue.Match{ID: id, Name: request.Name}
 	return id, nil
+}
+
+func (f *fakeVenueRepo) FindCovering(_ context.Context, _, _ float64, defaultRadiusM int) (*venue.Nearby, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.radii = append(f.radii, defaultRadiusM)
+	return f.covering, nil
+}
+
+func (f *fakeVenueRepo) CreateAlias(_ context.Context, request venue.CreateAlias) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.aliasErr != nil {
+		return f.aliasErr
+	}
+	f.aliases = append(f.aliases, request)
+	f.byName[request.NameNormalized] = &venue.Match{ID: request.VenueID, Name: request.Name, DetailText: request.DetailText}
+	return nil
 }
 
 // ---------------------------------------------------------------------- runs
