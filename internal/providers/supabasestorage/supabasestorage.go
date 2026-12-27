@@ -56,6 +56,11 @@ func (s *Storage) put(ctx context.Context, path, contentType string, data []byte
 	}, data)
 }
 
+// Delete removes the file at path.
+func (s *Storage) Delete(ctx context.Context, path string) error {
+	return s.send(ctx, http.MethodDelete, "/object/"+Bucket+"/"+path, nil, nil)
+}
+
 func (s *Storage) createBucket(ctx context.Context) error {
 	body, err := json.Marshal(map[string]any{"id": Bucket, "name": Bucket, "public": true})
 	if err != nil {
@@ -70,7 +75,11 @@ func (s *Storage) createBucket(ctx context.Context) error {
 }
 
 func (s *Storage) post(ctx context.Context, path string, headers map[string]string, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base()+path, bytes.NewReader(body))
+	return s.send(ctx, http.MethodPost, path, headers, body)
+}
+
+func (s *Storage) send(ctx context.Context, method, path string, headers map[string]string, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, method, s.base()+path, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build storage request: %w", err)
 	}

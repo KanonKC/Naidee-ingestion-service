@@ -429,6 +429,7 @@ The image links Instagram returns are **signed CDN URLs that expire after about 
 
 So the last step of every processing run (`internal/services/postimage`) copies images of event posts to the public `post-images` bucket in Supabase Storage and writes the permanent link to `ig_raw_posts.image_url`, which core-api serves first. It needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY`; without them it does nothing. The bucket is created on first use.
 
+- Images are stored as JPEG, at most 800 px wide, under `posts/w800/`: the free Supabase plan allows 1 GB of files and 5 GB of traffic a month. Full-size copies from before that are replaced, and then deleted, by the same step.
 - Up to 300 images per run, unfinished events first, so the first backfill spreads over a few runs.
 - If the stored link already expired and the event is not over, the account's older posts are paged through on Instagram for a fresh link. Posts found on the way are not saved, so this never queues LLM work.
 - A post whose image could not be fetched (deleted, for example) gets `image_checked_at` and is tried again after 12 hours.

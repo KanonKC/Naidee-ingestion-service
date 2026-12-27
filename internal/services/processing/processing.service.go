@@ -446,8 +446,19 @@ func (s *Service) keepImages(ctx context.Context, logger *logging.TLogger) {
 	if s.imageKeeper == nil {
 		return
 	}
-	if _, err := s.imageKeeper.KeepPending(ctx); err != nil {
+	// Logged here, with the run's own logger, so it shows on the run's admin page.
+	summary, err := s.imageKeeper.KeepPending(ctx)
+	if err != nil {
 		logger.Warn(logging.Meta{Message: "keeping post images failed", Error: err})
+	}
+	if summary == nil {
+		return
+	}
+	if len(summary.LookupErrors) > 0 {
+		logger.Warn(logging.Meta{Message: "could not look up fresh image links", Data: map[string]any{"accounts": summary.LookupErrors}})
+	}
+	if summary.Saved > 0 || summary.Failed > 0 {
+		logger.Info(logging.Meta{Message: "post images kept", Data: map[string]any{"saved": summary.Saved, "failed": summary.Failed}})
 	}
 }
 

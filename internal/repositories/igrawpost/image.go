@@ -9,7 +9,7 @@ import (
 )
 
 // ListWithoutImage returns event posts whose image has not been copied to our
-// storage, unfinished events first. Posts already tried since retryBefore are
+// storage, or was copied at full size before images were shrunk, unfinished events first. Posts already tried since retryBefore are
 // left out.
 //
 // An event with no end date counts as unfinished for a day after it starts,
@@ -19,14 +19,14 @@ func (r *Repository) ListWithoutImage(ctx context.Context, retryBefore time.Time
 
 	const query = `
 		SELECT p.id, p.ig_media_id, s.username, s.is_active, p.media_type,
-		       p.media_url, p.thumbnail_url, p.posted_at,
+		       p.media_url, p.thumbnail_url, p.posted_at, p.image_url,
 		       COALESCE(COALESCE(e.end_at, e.start_at + interval '1 day') >= now(), false) AS unfinished
 		FROM ig_raw_posts p
 		JOIN events e ON e.raw_post_id = p.id AND e.is_event = true
 		JOIN ig_sources s ON s.id = p.source_id
-		WHERE p.image_url IS NULL
+		WHERE (p.image_url IS NULL OR p.image_url NOT LIKE '%/posts/w800/%')
 		  AND (p.image_checked_at IS NULL OR p.image_checked_at < $1)
-		ORDER BY unfinished DESC, p.posted_at DESC`
+		ORDER BY unfinished DESC, (p.image_url IS NOT NULL), p.posted_at DESC`
 
 	rows, err := r.db.Query(ctx, query, retryBefore)
 	if err != nil {
@@ -40,7 +40,7 @@ func (r *Repository) ListWithoutImage(ctx context.Context, retryBefore time.Time
 		var post PostImage
 		if err := rows.Scan(
 			&post.ID, &post.IgMediaID, &post.Username, &post.SourceActive, &post.MediaType,
-			&post.MediaURL, &post.ThumbnailURL, &post.PostedAt, &post.Unfinished,
+			&post.MediaURL, &post.ThumbnailURL, &post.PostedAt, &post.ImageURL, &post.Unfinished,
 		); err != nil {
 			logger.Error(logging.Meta{Message: "Failed to scan post image row", Error: err})
 			return nil, fmt.Errorf("scan ig_raw_posts row: %w", err)
