@@ -153,16 +153,20 @@ func (r *Repository) MarkProcessed(ctx context.Context, id int64) error {
 // Captionless posts are excluded for the same reason as in ListUnprocessed —
 // and unlike there, they do not linger as NULL forever: filter settles them with
 // MarkNotEventForCaptionless before every run.
+//
+// Posts of food sources never pass the gate: they are read by the food job.
 func (r *Repository) ListUnfiltered(ctx context.Context, limit int) ([]UnfilteredPost, error) {
 	logger := r.logger.SetContext("repository.igRawPost.listUnfiltered", logging.SetContextOptions{Silent: true})
 
 	const query = `
-		SELECT id, posted_at, caption
-		FROM ig_raw_posts
-		WHERE is_event IS NULL
-		  AND caption IS NOT NULL
-		  AND caption <> ''
-		ORDER BY posted_at
+		SELECT p.id, p.posted_at, p.caption
+		FROM ig_raw_posts p
+		JOIN ig_sources s ON s.id = p.source_id
+		WHERE p.is_event IS NULL
+		  AND s.kind = 'event'
+		  AND p.caption IS NOT NULL
+		  AND p.caption <> ''
+		ORDER BY p.posted_at
 		LIMIT $1`
 
 	rows, err := r.db.Query(ctx, query, limit)
@@ -199,10 +203,13 @@ func (r *Repository) MarkNotEventForCaptionless(ctx context.Context) (int64, err
 	logger := r.logger.SetContext("repository.igRawPost.markNotEventForCaptionless", logging.SetContextOptions{Silent: true})
 
 	const query = `
-		UPDATE ig_raw_posts
+		UPDATE ig_raw_posts p
 		SET is_event = false
-		WHERE is_event IS NULL
-		  AND (caption IS NULL OR caption = '')`
+		FROM ig_sources s
+		WHERE s.id = p.source_id
+		  AND s.kind = 'event'
+		  AND p.is_event IS NULL
+		  AND (p.caption IS NULL OR p.caption = '')`
 
 	tag, err := r.db.Exec(ctx, query)
 	if err != nil {

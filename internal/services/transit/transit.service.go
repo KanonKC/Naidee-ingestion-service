@@ -31,6 +31,7 @@ type Summary struct {
 	StationCount      int    `json:"station_count"`
 	VenuesTagged      int    `json:"venues_tagged"`
 	VenuesNearTransit int    `json:"venues_with_station"`
+	FoodPlacesTagged  int    `json:"food_places_tagged"`
 	Router            string `json:"router"`
 }
 
@@ -75,7 +76,7 @@ func NewService(cfg config.Source, repo Repository, runRepo RunRepository, sourc
 
 // TagPending refreshes the station list when it is older than
 // TRANSIT_STATION_REFRESH_INTERVAL, then tags up to TRANSIT_VENUE_BATCH venues
-// whose transit_tagged_at is NULL. Because a fresh deploy has every venue at
+// whose transit_tagged_at is NULL, and as many places of the food map. Because a fresh deploy has every venue at
 // NULL, the first runs double as the backfill.
 //
 // A failed refresh is not fatal: tagging carries on against the stations
@@ -125,11 +126,28 @@ func (s *Service) TagPending(ctx context.Context) (*Summary, error) {
 		}
 	}
 
+	places, err := s.repo.ListUntaggedFoodPlaces(ctx, s.cfg().Transit.VenueBatch)
+	if err != nil {
+		return summary, err
+	}
+	for _, p := range places {
+		matches, err := s.nearestStations(ctx, s.router, walking.Point{Lat: p.Lat, Lng: p.Lng}, stations)
+		if err != nil {
+			logger.Warn(logging.Meta{Message: "walking router failed, stopping tagging pass", Data: map[string]any{"food_place_id": p.ID}, Error: err})
+			break
+		}
+		if err := s.repo.SetFoodPlaceStations(ctx, p.ID, matches); err != nil {
+			return summary, err
+		}
+		summary.FoodPlacesTagged++
+	}
+
 	logger.Info(logging.Meta{Message: "transit tagging finished", Data: map[string]any{
 		"stations_refreshed":  summary.StationsRefreshed,
 		"stations":            summary.StationCount,
 		"venues_tagged":       summary.VenuesTagged,
 		"venues_with_station": summary.VenuesNearTransit,
+		"food_places_tagged":  summary.FoodPlacesTagged,
 		"router":              summary.Router,
 	}})
 	return summary, nil

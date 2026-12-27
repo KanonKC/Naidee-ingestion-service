@@ -53,7 +53,7 @@ type UnfilteredPost struct {
 	Caption  string
 }
 
-// PostImage is an event post whose image is not in our own storage yet.
+// PostImage is an event or food post whose image is not in our own storage yet.
 type PostImage struct {
 	ID           int64
 	IgMediaID    string
@@ -65,7 +65,7 @@ type PostImage struct {
 	PostedAt     time.Time
 	// ImageURL is set when a copy exists but is still full size.
 	ImageURL *string
-	// Unfinished is false once the event is over; those are not worth asking
+	// Unfinished is false once the event is over, and always true for food; finished ones are not worth asking
 	// Instagram about again.
 	Unfinished bool
 }

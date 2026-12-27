@@ -310,12 +310,14 @@ var allowedCategories = map[string]bool{
 }
 
 // validateCategories keeps only known ids, trimmed, lowercased and deduped.
-func validateCategories(raw []string) []string {
+func validateCategories(raw []string) []string { return keepAllowed(raw, allowedCategories) }
+
+func keepAllowed(raw []string, allowed map[string]bool) []string {
 	seen := make(map[string]bool, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, c := range raw {
 		id := strings.ToLower(strings.TrimSpace(c))
-		if id == "" || !allowedCategories[id] || seen[id] {
+		if id == "" || !allowed[id] || seen[id] {
 			continue
 		}
 		seen[id] = true

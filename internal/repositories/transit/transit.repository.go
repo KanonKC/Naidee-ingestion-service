@@ -36,7 +36,7 @@ func (r *Repository) LastRefreshedAt(ctx context.Context) (*time.Time, error) {
 // ReplaceStations makes transit_stations equal to stations and transit_links
 // equal to links in one transaction: upsert every station, delete the ones OSM
 // no longer lists (their venue_transit and transit_links rows go with them by
-// cascade), rewrite every link, then clear every venue's transit_tagged_at so
+// cascade), rewrite every link, then clear transit_tagged_at of every venue and food place so
 // the next pass re-matches against the new list.
 func (r *Repository) ReplaceStations(ctx context.Context, stations []UpsertStation, links []UpsertLink) error {
 	logger := r.logger.SetContext("repository.transit.replaceStations", logging.SetContextOptions{Silent: true})
@@ -91,6 +91,9 @@ func (r *Repository) ReplaceStations(ctx context.Context, stations []UpsertStati
 	}
 	if _, err := tx.Exec(ctx, `UPDATE venues SET transit_tagged_at = NULL WHERE transit_tagged_at IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue venues for retagging: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE food_places SET transit_tagged_at = NULL WHERE transit_tagged_at IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue food places for retagging: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

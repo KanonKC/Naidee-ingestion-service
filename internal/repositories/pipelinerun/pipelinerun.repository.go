@@ -40,6 +40,7 @@ func (r *Repository) CloseOrphaned(ctx context.Context) (map[string]int64, error
 		"processing": `UPDATE processing_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status IN ('submitted', 'polling')`,
 		"transit":    `UPDATE transit_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status = 'running'`,
 		"walking":    `UPDATE walking_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status = 'running'`,
+		"food":       `UPDATE food_runs SET status = 'failed', finished_at = now(), error = $1 WHERE status IN ('running', 'polling')`,
 	}
 
 	closed := make(map[string]int64, len(queries))

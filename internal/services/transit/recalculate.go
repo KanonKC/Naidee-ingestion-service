@@ -9,6 +9,7 @@ import (
 
 	"event/ingestion-service/internal/logging"
 	"event/ingestion-service/internal/providers/walking"
+	"event/ingestion-service/internal/repositories/transit"
 	"event/ingestion-service/internal/repositories/walkingrun"
 )
 
@@ -126,25 +127,43 @@ func (r *Recalculator) run(ctx context.Context, runID int64, router walking.Rout
 	}
 }
 
-// recalculateAll walks through every pinned venue in batches of
-// TRANSIT_VENUE_BATCH. The station lock is taken per batch, so a processing run
+// pinned is a table of pins that are matched to stations: venues, or the places
+// of the food map. Both count as venues in the run's counters.
+type pinned struct {
+	kind string
+	list func(ctx context.Context, afterID int64, limit int) ([]transit.PinnedVenue, error)
+	set  func(ctx context.Context, id int64, stations []transit.VenueStation) error
+}
+
+// recalculateAll walks through every pinned venue, then every pinned food place, in
+// batches of TRANSIT_VENUE_BATCH. The station lock is taken per batch, so a processing run
 // or a station refresh waits for one batch at most, not for the whole job.
 func (r *Recalculator) recalculateAll(ctx context.Context, logger *logging.TLogger, router walking.Router, counters *walkingrun.FinishWalkingRun) error {
-	var afterID int64
+	repo := r.transit.repo
 	consecutive := 0
-	for {
-		more, err := r.recalculateBatch(ctx, logger, router, &afterID, &consecutive, counters)
-		if err != nil || !more {
-			return err
+	for _, pins := range []pinned{
+		{"venue", repo.ListPinnedVenues, repo.SetVenueStations},
+		{"food_place", repo.ListPinnedFoodPlaces, repo.SetFoodPlaceStations},
+	} {
+		var afterID int64
+		for more := true; more; {
+			var err error
+			if more, err = r.recalculateBatch(ctx, logger, router, pins, &afterID, &consecutive, counters); err != nil {
+				return err
+			}
+			if more {
+				logger.Info(logging.Meta{Message: "batch finished", Data: map[string]any{"venues_updated": counters.VenuesUpdated, "venues_failed": counters.VenuesFailed}})
+			}
 		}
-		logger.Info(logging.Meta{Message: "batch finished", Data: map[string]any{"venues_updated": counters.VenuesUpdated, "venues_failed": counters.VenuesFailed}})
 	}
+	return nil
 }
 
 func (r *Recalculator) recalculateBatch(
 	ctx context.Context,
 	logger *logging.TLogger,
 	router walking.Router,
+	pins pinned,
 	afterID *int64,
 	consecutive *int,
 	counters *walkingrun.FinishWalkingRun,
@@ -163,7 +182,7 @@ func (r *Recalculator) recalculateBatch(
 	}
 
 	limit := s.cfg().Transit.VenueBatch
-	venues, err := s.repo.ListPinnedVenues(ctx, *afterID, limit)
+	venues, err := pins.list(ctx, *afterID, limit)
 	if err != nil {
 		return false, err
 	}
@@ -177,7 +196,7 @@ func (r *Recalculator) recalculateBatch(
 		if err != nil {
 			counters.VenuesFailed++
 			*consecutive++
-			logger.Warn(logging.Meta{Message: "walking router failed for venue", Data: map[string]any{"venue_id": v.ID}, Error: err})
+			logger.Warn(logging.Meta{Message: "walking router failed for venue", Data: map[string]any{pins.kind + "_id": v.ID}, Error: err})
 			if *consecutive >= maxConsecutiveFailures {
 				return false, fmt.Errorf("walking router %s failed %d times in a row: %w", router.Name(), *consecutive, err)
 			}
@@ -185,7 +204,7 @@ func (r *Recalculator) recalculateBatch(
 		}
 		*consecutive = 0
 
-		if err := s.repo.SetVenueStations(ctx, v.ID, matches); err != nil {
+		if err := pins.set(ctx, v.ID, matches); err != nil {
 			return false, err
 		}
 		counters.VenuesUpdated++

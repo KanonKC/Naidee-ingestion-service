@@ -8,10 +8,12 @@ import (
 	"event/ingestion-service/internal/logging"
 )
 
-// ListWithoutImage returns event posts whose image has not been copied to our
-// storage, or was copied at full size before images were shrunk, unfinished events first. Posts already tried since retryBefore are
-// left out.
+// ListWithoutImage returns the posts of events and of places on the food map whose
+// image has not been copied to our storage, or was copied at full size before
+// images were shrunk: unfinished events first, then food. Posts already tried
+// since retryBefore are left out.
 //
+// Food posts never finish, so an expired link of theirs is always looked up again.
 // An event with no end date counts as unfinished for a day after it starts,
 // because start_at is often midnight.
 func (r *Repository) ListWithoutImage(ctx context.Context, retryBefore time.Time) ([]PostImage, error) {
@@ -20,13 +22,25 @@ func (r *Repository) ListWithoutImage(ctx context.Context, retryBefore time.Time
 	const query = `
 		SELECT p.id, p.ig_media_id, s.username, s.is_active, p.media_type,
 		       p.media_url, p.thumbnail_url, p.posted_at, p.image_url,
-		       COALESCE(COALESCE(e.end_at, e.start_at + interval '1 day') >= now(), false) AS unfinished
+		       f.on_map OR ev.unfinished AS unfinished
 		FROM ig_raw_posts p
-		JOIN events e ON e.raw_post_id = p.id AND e.is_event = true
 		JOIN ig_sources s ON s.id = p.source_id
-		WHERE (p.image_url IS NULL OR p.image_url NOT LIKE '%/posts/w800/%')
+		LEFT JOIN events e ON e.raw_post_id = p.id AND e.is_event = true
+		CROSS JOIN LATERAL (
+		    SELECT COALESCE(COALESCE(e.end_at, e.start_at + interval '1 day') >= now(), false) AS unfinished
+		) ev
+		CROSS JOIN LATERAL (
+		    SELECT EXISTS (
+		        SELECT 1
+		        FROM food_place_posts fp
+		        JOIN food_places f ON f.id = fp.place_id
+		        WHERE fp.raw_post_id = p.id AND f.is_hidden = false AND f.in_bangkok IS DISTINCT FROM false
+		    ) AS on_map
+		) f
+		WHERE (e.id IS NOT NULL OR f.on_map)
+		  AND (p.image_url IS NULL OR p.image_url NOT LIKE '%/posts/w800/%')
 		  AND (p.image_checked_at IS NULL OR p.image_checked_at < $1)
-		ORDER BY unfinished DESC, (p.image_url IS NOT NULL), p.posted_at DESC`
+		ORDER BY ev.unfinished DESC, f.on_map DESC, (p.image_url IS NOT NULL), p.posted_at DESC`
 
 	rows, err := r.db.Query(ctx, query, retryBefore)
 	if err != nil {
