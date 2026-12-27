@@ -18,6 +18,9 @@ type Repository interface {
 	ListPinnedVenues(ctx context.Context, afterID int64, limit int) ([]transit.PinnedVenue, error)
 	ListUntaggedVenues(ctx context.Context, limit int) ([]transit.PinnedVenue, error)
 	SetVenueStations(ctx context.Context, venueID int64, stations []transit.VenueStation) error
+	ListPinnedFoodPlaces(ctx context.Context, afterID int64, limit int) ([]transit.PinnedVenue, error)
+	ListUntaggedFoodPlaces(ctx context.Context, limit int) ([]transit.PinnedVenue, error)
+	SetFoodPlaceStations(ctx context.Context, placeID int64, stations []transit.VenueStation) error
 }
 
 // RunRepository is the consumer-side view of repositories/transitrun.

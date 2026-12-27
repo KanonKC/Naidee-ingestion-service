@@ -20,6 +20,35 @@ type fakeRepo struct {
 	tagged   map[int64][]transit.VenueStation
 	replaced int
 	links    []transit.UpsertLink
+
+	foodPlaces []transit.PinnedVenue
+	foodTagged map[int64][]transit.VenueStation
+}
+
+func (f *fakeRepo) ListUntaggedFoodPlaces(_ context.Context, limit int) ([]transit.PinnedVenue, error) {
+	var out []transit.PinnedVenue
+	for _, p := range f.foodPlaces {
+		if _, done := f.foodTagged[p.ID]; !done && len(out) < limit {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) ListPinnedFoodPlaces(_ context.Context, afterID int64, limit int) ([]transit.PinnedVenue, error) {
+	var out []transit.PinnedVenue
+	for _, p := range f.foodPlaces {
+		if p.ID > afterID && len(out) < limit {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) SetFoodPlaceStations(_ context.Context, id int64, s []transit.VenueStation) error {
+	if f.foodTagged == nil {
+		f.foodTagged = map[int64][]transit.VenueStation{}
+	}
+	f.foodTagged[id] = s
+	return nil
 }
 
 func (f *fakeRepo) LastRefreshedAt(context.Context) (*time.Time, error) { return f.last, nil }
@@ -96,7 +125,7 @@ func TestTagPendingRefreshesAndTags(t *testing.T) {
 	repo := &fakeRepo{tagged: map[int64][]transit.VenueStation{}, venues: []transit.PinnedVenue{
 		{ID: 1, Lat: 13.7456, Lng: 100.5341}, // on top of S0
 		{ID: 2, Lat: 18.79, Lng: 98.98},      // Chiang Mai: nothing in range
-	}}
+	}, foodPlaces: []transit.PinnedVenue{{ID: 1, Lat: 13.7456, Lng: 100.5341}}}
 	source := &fakeSource{stations: manyStations(150)}
 	svc := NewService(cfg(), repo, &fakeRuns{}, source, walking.Haversine{})
 
@@ -106,6 +135,9 @@ func TestTagPendingRefreshesAndTags(t *testing.T) {
 	}
 	if !summary.StationsRefreshed || repo.replaced != 1 {
 		t.Fatalf("expected a refresh on an empty table: %+v", summary)
+	}
+	if summary.FoodPlacesTagged != 1 || len(repo.foodTagged[1]) == 0 {
+		t.Fatalf("the food place next to S0 was not matched: %+v", summary)
 	}
 	if summary.VenuesTagged != 2 || summary.VenuesNearTransit != 1 {
 		t.Fatalf("got %+v", summary)

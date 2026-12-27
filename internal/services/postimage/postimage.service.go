@@ -61,6 +61,9 @@ type Service struct {
 	storage Storage
 	client  *http.Client
 	logger  *logging.TLogger
+
+	// mu keeps a processing run and a food run from copying the same images.
+	mu sync.Mutex
 }
 
 func NewService(cfg config.Source, repo Repository, pager MediaPager, storage Storage) *Service {
@@ -87,7 +90,7 @@ type job struct {
 	link string
 }
 
-// KeepPending copies the images of event posts that have none in our storage.
+// KeepPending copies the images of event and food posts that have none in our storage.
 // Copies made before images were shrunk are replaced by a small one as well.
 // Posts whose link still works are copied straight away. For an unfinished
 // event whose link expired, Instagram is asked for a fresh one first.
@@ -99,6 +102,8 @@ func (s *Service) KeepPending(ctx context.Context) (*Summary, error) {
 	if !s.src.Get().Storage.Enabled() {
 		return summary, nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	logger := s.logger.SetContext("service.postImage.keepPending", logging.SetContextOptions{Silent: true})
 
 	now := time.Now()

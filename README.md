@@ -44,6 +44,16 @@ Walking times can be recomputed for every venue at once, matched before or not, 
 
 Failures here never fail the processing run. Core-Service decides what "near" means (`NEAR_TRANSIT_WALK_MIN`, 10 minutes).
 
+**Food** (the food map's own job): reads sources whose `ig_sources.kind` is `food`. Normal ingestion skips those sources and Filter never sees their posts.
+
+1. Fetch the newest `limit` posts of each active food source, as far back as asked, and store them in `ig_raw_posts`
+2. Submit the unread ones as one Claude batch. Each answer is the list of shops in the post, empty when it is not about a shop
+3. Store each shop and branch once in `food_places`, linked to its posts
+4. Look up the mall, building or soi the shop is in, never the shop itself: OpenStreetMap hardly knows any shop. Only answers inside Bangkok count, and a main road is refused because its pin could be kilometres off
+5. Tag the shops with nearby stations and copy the post images
+
+It only runs through `POST /api/v1/admin/food/trigger`: no cron and no Run all starts it. A shop without a usable place gets no pin and waits for an admin. The same shop name twice within 50 m is merged. An admin's edits are never overwritten. A failed run can simply be started again: posts already read are not sent to Claude twice.
+
 **Neither filter nor processing knows Instagram exists.** Their entire view of the world is "there are rows in `ig_raw_posts` waiting on me". If a future Eventpop or Zipevent ingester lands rows in the same shape, processing picks them up with no code change at all — that's why the two stay decoupled through the `ig_raw_posts` table even while living in the same process.
 
 ## Deploy
@@ -111,6 +121,8 @@ internal/repositories/ingestionrun/    ingestion_runs audit log
 internal/repositories/event/           events upsert
 internal/repositories/venue/           venues lookup and insert
 internal/repositories/transit/         transit_stations, transit_links, venue_transit, venues.transit_tagged_at
+internal/repositories/foodplace/       food_places and food_place_posts
+internal/repositories/foodrun/         food_runs audit log
 internal/repositories/walkingrun/      walking_runs audit log (on-demand walking recalculation)
 internal/repositories/transitrun/      transit_runs audit log (on-demand station refresh)
 internal/repositories/filterrun/       filter_runs audit log
@@ -119,6 +131,7 @@ internal/services/ingestion/           the ingestion orchestrator: worker pool, 
 internal/services/filter/              the filter orchestrator: batch, poll, write is_event
 internal/services/processing/          the processing orchestrator: batch, poll, apply, venues, then transit tagging
 internal/services/transit/             station refresh + walking recalculation + venue-to-station matching
+internal/services/food/                the food map job: fetch, batch, shops, pins, stations
 internal/services/system/              health check
 internal/controllers/middleware.go     AuthenticateAdmin — one x-api-key check for every admin route
 internal/controllers/system/           GET /health
@@ -127,6 +140,7 @@ internal/controllers/filter/           POST /api/v1/admin/filter/trigger, GET /a
 internal/controllers/processing/       POST /api/v1/admin/processing/trigger, GET /api/v1/admin/processing/runs/{id}
 internal/controllers/transit/          POST /api/v1/admin/transit/trigger, GET /api/v1/admin/transit/runs/{id}
 internal/controllers/walking/          POST /api/v1/admin/walking/trigger, GET /api/v1/admin/walking/runs/{id}
+internal/controllers/food/             POST /api/v1/admin/food/trigger, GET /api/v1/admin/food/runs/{id}
 internal/cron/cron.go                  IngestionCron + FilterCron + ProcessingCron — three independent schedules, one process (Asia/Bangkok)
 internal/routes/routes.go              Build() — dependency wiring for the whole service, mirrors routes.ts
 ```
@@ -272,7 +286,7 @@ Synchronous runs are capped at 15 minutes. Both modes are cancelled on shutdown,
 
 ### `POST /api/v1/admin/pipeline/run-all`
 
-Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped. The station refresh and walking recalculation below are never part of it.
+Runs ingest, then filter, then process, each waiting for the one before. `202 {"status":"started"}`, or `409` when a Run all is already going. A step whose own job is already running is skipped. The station refresh, walking recalculation and food job below are never part of it.
 
 ### `POST /api/v1/admin/transit/trigger`
 
@@ -289,6 +303,14 @@ Recomputes the walk from every pinned venue to its nearest stations. `202` with 
 ### `GET /api/v1/admin/walking/runs/{id}`
 
 Run status (`running`, `completed`, `partial`, `failed`), `router` (`osrm` or `haversine`), `venues_updated`, `venues_failed` and `venues_with_station`, read straight from `walking_runs`.
+
+### `POST /api/v1/admin/food/trigger`
+
+Starts the food job. `limit` is how many of the newest posts to read per source (default 50, at most 5000). `202` with a `run_id`, or `409` naming the run already in progress.
+
+### `GET /api/v1/admin/food/runs/{id}`
+
+Run status (`running`, `polling`, `completed`, `partial`, `failed`) with post and place counters, read straight from `food_runs`. `partial` means Instagram stopped answering partway: what was fetched is processed, and the next run gets the rest.
 
 ### `GET /api/v1/admin/pipeline/status`
 
@@ -523,6 +545,8 @@ Whether an edited caption *should* also reset an admin's approve/reject decision
 | Admin | Get Transit Refresh Status | polls the run Trigger Transit Refresh just captured |
 | Admin | Trigger Walking Recalculation | recomputes walking times; captures `run_id` into `Walking_Run_Id` |
 | Admin | Get Walking Recalculation Status | polls the run Trigger Walking Recalculation just captured |
+| Admin | Trigger Food | starts the food job; captures `run_id` into `Food_Run_Id` |
+| Admin | Get Food Status | polls the run Trigger Food just captured |
 | Admin | Get Processing Status | polls the run Trigger Processing just captured |
 
 Trigger Processing writes `run_id` into `Run_Id` after every response, so **Trigger Processing → Get Processing Status** works back to back with nothing to copy by hand. Trigger Filter does the same into `Filter_Run_Id`, kept separate so a filter run id is never polled against the processing endpoint. It captures the id from a `409` too, which is the case you most want to look at: that response names the run already in the way.

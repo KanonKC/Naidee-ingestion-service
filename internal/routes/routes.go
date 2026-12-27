@@ -8,6 +8,7 @@ import (
 
 	"event/ingestion-service/internal/config"
 	filtercontroller "event/ingestion-service/internal/controllers/filter"
+	foodcontroller "event/ingestion-service/internal/controllers/food"
 	ingestioncontroller "event/ingestion-service/internal/controllers/ingestion"
 	pipelinecontroller "event/ingestion-service/internal/controllers/pipeline"
 	processingcontroller "event/ingestion-service/internal/controllers/processing"
@@ -26,6 +27,8 @@ import (
 	"event/ingestion-service/internal/providers/walking"
 	"event/ingestion-service/internal/repositories/event"
 	"event/ingestion-service/internal/repositories/filterrun"
+	"event/ingestion-service/internal/repositories/foodplace"
+	"event/ingestion-service/internal/repositories/foodrun"
 	"event/ingestion-service/internal/repositories/igrawpost"
 	"event/ingestion-service/internal/repositories/igsource"
 	"event/ingestion-service/internal/repositories/ingestionrun"
@@ -37,6 +40,7 @@ import (
 	"event/ingestion-service/internal/repositories/venue"
 	"event/ingestion-service/internal/repositories/walkingrun"
 	"event/ingestion-service/internal/services/filter"
+	"event/ingestion-service/internal/services/food"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/pipeline"
 	"event/ingestion-service/internal/services/postimage"
@@ -61,6 +65,7 @@ type App struct {
 	PipelineService   *pipeline.Service
 	TransitService    *transitservice.Service
 	Recalculator      *transitservice.Recalculator
+	FoodService       *food.Service
 	PipelineRunRepo   *pipelinerun.Repository
 	LLMCallRepo       *llmcall.Repository
 	Reloader          *configReloader
@@ -130,7 +135,22 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 
 	filterService.SetCallLog(llmCallRepository)
 	processingService.SetCallLog(llmCallRepository)
-	processingService.SetImageKeeper(postimage.NewService(cfg, igRawPostRepository, instagramProvider, supabasestorage.New(cfg)))
+	imageKeeper := postimage.NewService(cfg, igRawPostRepository, instagramProvider, supabasestorage.New(cfg))
+	processingService.SetImageKeeper(imageKeeper)
+
+	foodService := food.NewService(
+		cfg,
+		igSourceRepository,
+		igRawPostRepository,
+		foodplace.NewRepository(db),
+		foodrun.NewRepository(db),
+		llmCallRepository,
+		instagramProvider,
+		claude.NewFood(cfg),
+		geocodeProvider,
+		transitService,
+		imageKeeper,
+	)
 
 	ingestionCron := cron.New(cfg, ingestionService)
 	filterCron := cron.NewFilter(cfg, filterService)
@@ -149,6 +169,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	processingCtrl := processingcontroller.NewController(ctx, cfg, processingService)
 	transitCtrl := transitcontroller.NewController(ctx, cfg, transitService)
 	walkingCtrl := walkingcontroller.NewController(ctx, cfg, recalculator)
+	foodCtrl := foodcontroller.NewController(ctx, cfg, foodService)
 	pipelineCtrl := pipelinecontroller.NewController(ctx, cfg, pipelineService, reloader)
 
 	// Routes — this service is write-side only. /health is for container
@@ -168,6 +189,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		mux.HandleFunc("GET /api/v1/admin/transit/runs/{id}", transitCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/walking/trigger", walkingCtrl.Trigger)
 		mux.HandleFunc("GET /api/v1/admin/walking/runs/{id}", walkingCtrl.GetRun)
+		mux.HandleFunc("POST /api/v1/admin/food/trigger", foodCtrl.TriggerRun)
+		mux.HandleFunc("GET /api/v1/admin/food/runs/{id}", foodCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/pipeline/run-all", pipelineCtrl.RunAll)
 		mux.HandleFunc("GET /api/v1/admin/pipeline/status", pipelineCtrl.Status)
 		mux.HandleFunc("GET /api/v1/admin/config/status", pipelineCtrl.ConfigStatus)
@@ -184,6 +207,8 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 			"GET /api/v1/admin/transit/runs/{id}",
 			"POST /api/v1/admin/walking/trigger",
 			"GET /api/v1/admin/walking/runs/{id}",
+			"POST /api/v1/admin/food/trigger",
+			"GET /api/v1/admin/food/runs/{id}",
 			"POST /api/v1/admin/pipeline/run-all",
 			"GET /api/v1/admin/pipeline/status",
 			"GET /api/v1/admin/config/status",
@@ -215,6 +240,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		PipelineService:   pipelineService,
 		TransitService:    transitService,
 		Recalculator:      recalculator,
+		FoodService:       foodService,
 		PipelineRunRepo:   pipelineRunRepository,
 		LLMCallRepo:       llmCallRepository,
 		Reloader:          reloader,

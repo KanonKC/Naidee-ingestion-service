@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"sync"
 	"time"
 
@@ -71,14 +70,27 @@ func New(cfg config.Source) *Nominatim {
 func (p *Nominatim) Geocode(ctx context.Context, address string) (*Coordinates, error) {
 	logger := p.logger.SetContext("provider.geocode.geocode", logging.SetContextOptions{Silent: true})
 
+	query := url.Values{}
+	query.Set("q", address)
+	query.Set("limit", "1")
+
+	places, err := p.search(ctx, logger, query)
+	if err != nil {
+		return nil, err
+	}
+	if len(places) == 0 {
+		return nil, nil
+	}
+	return places[0].coordinates()
+}
+
+// search runs one /search request, waiting out the rate limit first.
+func (p *Nominatim) search(ctx context.Context, logger *logging.TLogger, query url.Values) ([]searchResult, error) {
 	if err := p.waitForSlot(ctx); err != nil {
 		return nil, err
 	}
 
-	query := url.Values{}
-	query.Set("q", address)
 	query.Set("format", "jsonv2")
-	query.Set("limit", "1")
 	query.Set("countrycodes", countryCode)
 
 	endpoint := fmt.Sprintf("%s/search?%s", p.cfg().Geocode.BaseURL, query.Encode())
@@ -109,7 +121,7 @@ func (p *Nominatim) Geocode(ctx context.Context, address string) (*Coordinates, 
 		// venue on earth can be found any more".
 		logger.Warn(logging.Meta{
 			Message: "geocode request rejected",
-			Data:    map[string]any{"status": res.StatusCode, "address": address},
+			Data:    map[string]any{"status": res.StatusCode, "address": query.Get("q")},
 		})
 		return nil, fmt.Errorf("geocode responded with HTTP %d", res.StatusCode)
 	}
@@ -118,20 +130,7 @@ func (p *Nominatim) Geocode(ctx context.Context, address string) (*Coordinates, 
 	if err := json.Unmarshal(body, &places); err != nil {
 		return nil, fmt.Errorf("decode geocode response: %w", err)
 	}
-	if len(places) == 0 {
-		return nil, nil
-	}
-
-	lat, err := strconv.ParseFloat(places[0].Lat, 64)
-	if err != nil {
-		return nil, fmt.Errorf("parse geocode lat %q: %w", places[0].Lat, err)
-	}
-	lng, err := strconv.ParseFloat(places[0].Lon, 64)
-	if err != nil {
-		return nil, fmt.Errorf("parse geocode lon %q: %w", places[0].Lon, err)
-	}
-
-	return &Coordinates{Lat: lat, Lng: lng, DisplayName: places[0].DisplayName}, nil
+	return places, nil
 }
 
 // waitForSlot blocks until at least MinInterval has passed since the previous

@@ -20,19 +20,29 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 	return &Repository{db: db, logger: logging.New(logging.LayerRepository)}
 }
 
-// ListActive returns every source due for a sync. NULLS FIRST puts sources that
-// have never been synced at the front of the queue.
+// ListActive returns every event source due for a sync. NULLS FIRST puts sources
+// that have never been synced at the front of the queue.
 func (r *Repository) ListActive(ctx context.Context) ([]IgSource, error) {
+	return r.listActive(ctx, "event")
+}
+
+// ListActiveFood returns the sources of the food map. The food job fetches them
+// itself, further back than the regular ingestion run does.
+func (r *Repository) ListActiveFood(ctx context.Context) ([]IgSource, error) {
+	return r.listActive(ctx, "food")
+}
+
+func (r *Repository) listActive(ctx context.Context, kind string) ([]IgSource, error) {
 	logger := r.logger.SetContext("repository.igSource.listActive", logging.SetContextOptions{Silent: true})
 
 	const query = `
 		SELECT id, username, display_name, is_active, last_synced_at, last_error,
 		       consecutive_failures, created_at, updated_at
 		FROM ig_sources
-		WHERE is_active = true
+		WHERE is_active = true AND kind = $1
 		ORDER BY last_synced_at NULLS FIRST`
 
-	rows, err := r.db.Query(ctx, query)
+	rows, err := r.db.Query(ctx, query, kind)
 	if err != nil {
 		logger.Error(logging.Meta{Message: "Failed to list active sources", Error: err})
 		return nil, fmt.Errorf("list active ig_sources: %w", err)
