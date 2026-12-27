@@ -35,6 +35,7 @@ type Service struct {
 	geocoder          geocode.Geocoder
 	callLog           CallLogRepository
 	transitTagger     TransitTagger
+	imageKeeper       ImageKeeper
 	logger            *logging.TLogger
 
 	// running guards against a run overlapping the next cron tick. A batch can
@@ -216,6 +217,7 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 		// Still worth a tagging pass: the backfill, a station refresh, or a
 		// venue an admin moved all queue work without any new post.
 		s.tagTransit(ctx, logger)
+		s.keepImages(ctx, logger)
 		return s.finishRun(ctx, logger, runID, nil, processingrun.StatusCompleted, counters, nil), nil
 	}
 
@@ -269,6 +271,7 @@ func (s *Service) runWithID(ctx context.Context, runID int64, limit int) (*RunSu
 	s.applyResults(ctx, logger, posts, results, counters)
 	s.recordCalls(ctx, logger, runID, batchID, posts, results)
 	s.tagTransit(ctx, logger)
+	s.keepImages(ctx, logger)
 
 	summary := s.finishRun(ctx, logger, runID, &batchID, processingrun.StatusCompleted, counters, nil)
 	logger.Info(logging.Meta{
@@ -432,6 +435,20 @@ func (s *Service) applyResult(
 	}
 
 	return s.igRawPostRepo.MarkProcessed(ctx, result.RawPostID)
+}
+
+// SetImageKeeper turns on copying post images at the end of a run.
+func (s *Service) SetImageKeeper(keeper ImageKeeper) { s.imageKeeper = keeper }
+
+// keepImages copies post images to our own storage. Like tagTransit it never
+// fails the run: an image that did not make it is tried again later.
+func (s *Service) keepImages(ctx context.Context, logger *logging.TLogger) {
+	if s.imageKeeper == nil {
+		return
+	}
+	if _, err := s.imageKeeper.KeepPending(ctx); err != nil {
+		logger.Warn(logging.Meta{Message: "keeping post images failed", Error: err})
+	}
 }
 
 // tagTransit runs the BTS/MRT station tagging step. It never fails the run:

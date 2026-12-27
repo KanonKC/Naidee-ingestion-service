@@ -19,6 +19,7 @@ type Configurations struct {
 	Filter    FilterConfigurations
 	Geocode   GeocodeConfigurations
 	Transit   TransitConfigurations
+	Storage   StorageConfigurations
 
 	IngestionCron  IngestionCronConfigurations
 	FilterCron     FilterCronConfigurations
@@ -143,6 +144,22 @@ type TransitConfigurations struct {
 	// VenueBatch caps how many venues one processing run tags, so the first
 	// backfill cannot hold a run open for long.
 	VenueBatch int
+}
+
+// StorageConfigurations is where post images are copied to, because the links
+// Instagram returns stop working after a few days. Optional: when either value
+// is empty no image is copied and the site falls back to Instagram's links.
+type StorageConfigurations struct {
+	// SupabaseURL is the project URL, https://<ref>.supabase.co.
+	SupabaseURL string
+	// SupabaseSecretKey is an sb_secret_... key (or the legacy service_role
+	// JWT). It bypasses row level security, so it never leaves this service.
+	SupabaseSecretKey string
+}
+
+// Enabled reports whether images can be copied at all.
+func (s StorageConfigurations) Enabled() bool {
+	return s.SupabaseURL != "" && s.SupabaseSecretKey != ""
 }
 
 // IngestionCronConfigurations drives the ingestion job's schedule — pulling

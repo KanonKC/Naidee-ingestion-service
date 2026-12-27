@@ -190,6 +190,8 @@ Everything comes from one environment and is validated at startup — a missing 
 | `PROCESSING_CRON_SCHEDULE` | `*/30 * * * *` | processing cron, every 30 minutes — independent of `CRON_SCHEDULE` |
 | `PROCESSING_RUN_ON_STARTUP` | `false` | trigger processing immediately on boot |
 | `ADMIN_API_KEY` | | optional; empty disables every admin route. Min 32 chars |
+| `SUPABASE_URL` | | `https://<ref>.supabase.co`, where post images are copied to; empty turns copying off |
+| `SUPABASE_SECRET_KEY` | | `sb_secret_...` key for that project; empty turns copying off |
 | `CONFIG_ENCRYPTION_KEY` | | base64 of 32 random bytes (`openssl rand -base64 32`). Same value as core-api. Needed to read secrets saved in the admin page |
 | `CONFIG_REFRESH_INTERVAL` | `1m` | how often `app_configs` is re-read; saving in the admin also reloads at once |
 | `LLM_LOG_RETENTION_DAYS` | `180` | `llm_call_logs` older than this are deleted; `0` keeps everything |
@@ -198,7 +200,7 @@ Everything comes from one environment and is validated at startup — a missing 
 
 Every variable in the table above except `DATABASE_URL`, `PORT`, `HTTP_BIND_ADDRESS`, `ENV`, `ADMIN_API_KEY` and `CONFIG_ENCRYPTION_KEY` can also be set from the admin page in the website. The value in force for each key is, in order: the admin value (`app_configs`, written by core-api), then the env var, then the default above. Removing the admin value falls back to env.
 
-- Secrets (`IG_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, `TYPESAFE_API_KEY`, `GOOGLE_CHAT_WEBHOOK_URL`) are stored AES-256-GCM encrypted with `CONFIG_ENCRYPTION_KEY`. Status shows them masked; the only way the env value of one leaves the service is `POST /api/v1/admin/config/secrets/{key}/sealed`, encrypted with that same key, for an admin who confirmed a reveal.
+- Secrets (`IG_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, `TYPESAFE_API_KEY`, `SUPABASE_SECRET_KEY`, `GOOGLE_CHAT_WEBHOOK_URL`) are stored AES-256-GCM encrypted with `CONFIG_ENCRYPTION_KEY`. Status shows them masked; the only way the env value of one leaves the service is `POST /api/v1/admin/config/secrets/{key}/sealed`, encrypted with that same key, for an admin who confirmed a reveal.
 - The merged configuration must pass the same checks as at boot. A change that does not is rejected and the previous configuration stays in force; a single unusable row (bad value, secret that will not decrypt) is skipped and reported.
 - Schedules move to the new cron expression without a restart. Other values apply from the next request or run, `FILTER_PROVIDER` and `OSRM_BASE_URL` included; a filter run already in flight finishes on the provider it started with. Only the `*_RUN_ON_STARTUP` flags wait for the next boot.
 - The full catalog is `internal/config/overrides.go`; core-api's copy must match it.
@@ -421,9 +423,15 @@ Auto-refresh is a later phase. For now:
 - **Startup check** — `GET /me?fields=id` runs at boot. A broken token exits immediately with a clear message.
 - **Fatal alert** — error code `190` sends a Google Chat notification saying a new OAuth flow is required.
 
-## Known trap: `media_url` expires
+## Post images
 
-The `media_url` Instagram returns is a **signed CDN URL that expires within days**. Storing it is fine; serving it directly to a browser is not — the images will break later. Before the frontend ships, either mirror the images to our own object storage or re-fetch the URL at render time.
+The image links Instagram returns are **signed CDN URLs that expire after about four and a half days**, and a post only gets a fresh one while it is among the latest `IG_MEDIA_LIMIT` posts of its account. For a reel, `media_url` is an `.mp4` (or missing); the picture is `thumbnail_url`.
+
+So the last step of every processing run (`internal/services/postimage`) copies images of event posts to the public `post-images` bucket in Supabase Storage and writes the permanent link to `ig_raw_posts.image_url`, which core-api serves first. It needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY`; without them it does nothing. The bucket is created on first use.
+
+- Up to 300 images per run, unfinished events first, so the first backfill spreads over a few runs.
+- If the stored link already expired and the event is not over, the account's older posts are paged through on Instagram for a fresh link. Posts found on the way are not saved, so this never queues LLM work.
+- A post whose image could not be fetched (deleted, for example) gets `image_checked_at` and is tried again after 12 hours.
 
 ## Rate limits
 

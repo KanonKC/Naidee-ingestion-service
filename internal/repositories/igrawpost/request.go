@@ -52,3 +52,18 @@ type UnfilteredPost struct {
 	PostedAt time.Time
 	Caption  string
 }
+
+// PostImage is an event post whose image is not in our own storage yet.
+type PostImage struct {
+	ID           int64
+	IgMediaID    string
+	Username     string
+	SourceActive bool
+	MediaType    string
+	MediaURL     *string
+	ThumbnailURL *string
+	PostedAt     time.Time
+	// Unfinished is false once the event is over; those are not worth asking
+	// Instagram about again.
+	Unfinished bool
+}

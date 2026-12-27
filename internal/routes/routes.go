@@ -22,6 +22,7 @@ import (
 	"event/ingestion-service/internal/providers/googlechat"
 	"event/ingestion-service/internal/providers/instagram"
 	"event/ingestion-service/internal/providers/overpass"
+	"event/ingestion-service/internal/providers/supabasestorage"
 	"event/ingestion-service/internal/providers/walking"
 	"event/ingestion-service/internal/repositories/event"
 	"event/ingestion-service/internal/repositories/filterrun"
@@ -38,6 +39,7 @@ import (
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/pipeline"
+	"event/ingestion-service/internal/services/postimage"
 	"event/ingestion-service/internal/services/processing"
 	systemservice "event/ingestion-service/internal/services/system"
 	transitservice "event/ingestion-service/internal/services/transit"
@@ -128,6 +130,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 
 	filterService.SetCallLog(llmCallRepository)
 	processingService.SetCallLog(llmCallRepository)
+	processingService.SetImageKeeper(postimage.NewService(cfg, igRawPostRepository, instagramProvider, supabasestorage.New(cfg)))
 
 	ingestionCron := cron.New(cfg, ingestionService)
 	filterCron := cron.NewFilter(cfg, filterService)
