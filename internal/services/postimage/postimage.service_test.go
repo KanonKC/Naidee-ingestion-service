@@ -160,7 +160,10 @@ func TestFatalInstagramErrorLeavesPostsPendingAndStillCopiesTheRest(t *testing.T
 		{ID: 1, IgMediaID: "m1", Username: "a", SourceActive: true, MediaType: "IMAGE", MediaURL: f.link("x.jpg", -time.Hour), Unfinished: true},
 		{ID: 2, IgMediaID: "m2", MediaType: "IMAGE", MediaURL: f.link("p.jpg", time.Hour)},
 	}
-	f.run(t)
+	summary := f.run(t)
+	if summary.LookupErrors["a"] == "" {
+		t.Error("the summary must say why the lookup failed")
+	}
 	if len(f.repo.checked) != 0 || f.repo.saved[2] == "" {
 		t.Errorf("checked = %v, saved = %v", f.repo.checked, f.repo.saved)
 	}

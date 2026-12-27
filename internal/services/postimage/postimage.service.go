@@ -71,6 +71,8 @@ func NewService(cfg config.Source, repo Repository, pager MediaPager, storage St
 type Summary struct {
 	Saved  int
 	Failed int
+	// LookupErrors says, per account, why Instagram gave no fresh links.
+	LookupErrors map[string]string
 }
 
 type job struct {
@@ -121,6 +123,10 @@ func (s *Service) KeepPending(ctx context.Context) (*Summary, error) {
 		found, missing, err := s.lookUp(ctx, username, wanted)
 		jobs = append(jobs, found...)
 		if err != nil {
+			if summary.LookupErrors == nil {
+				summary.LookupErrors = map[string]string{}
+			}
+			summary.LookupErrors[username] = err.Error()
 			logger.Warn(logging.Meta{Message: "Could not look up fresh image links", Data: map[string]any{"username": username}, Error: err})
 			// Rate limit or dead token: every other account would fail too.
 			if instagram.IsFatal(err) || ctx.Err() != nil {
@@ -136,7 +142,6 @@ func (s *Service) KeepPending(ctx context.Context) (*Summary, error) {
 	}
 
 	err = s.copyAll(ctx, logger, jobs, summary)
-	logger.Info(logging.Meta{Message: "post images kept", Data: map[string]any{"saved": summary.Saved, "failed": summary.Failed, "looked_up": lookups}})
 	return summary, err
 }
 
