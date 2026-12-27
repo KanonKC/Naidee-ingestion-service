@@ -46,11 +46,21 @@ func New(cfg config.Source) *Instagram {
 // DiscoverMedia fetches the latest posts of username through our own IG
 // Business account. One source costs exactly one API call.
 func (p *Instagram) DiscoverMedia(ctx context.Context, username string, limit int) (*DiscoveryResult, error) {
+	return p.DiscoverMediaPage(ctx, username, limit, "")
+}
+
+// DiscoverMediaPage is DiscoverMedia for one page further back: after is the
+// NextCursor of the page before it, empty for the most recent posts.
+func (p *Instagram) DiscoverMediaPage(ctx context.Context, username string, limit int, after string) (*DiscoveryResult, error) {
 	logger := p.logger.SetContext("provider.instagram.discoverMedia", logging.SetContextOptions{Silent: true})
 
+	page := fmt.Sprintf("media.limit(%d)", limit)
+	if after != "" {
+		page = fmt.Sprintf("media.after(%s).limit(%d)", after, limit)
+	}
 	fields := fmt.Sprintf(
-		"business_discovery.username(%s){id,username,media.limit(%d){id,caption,media_type,media_url,thumbnail_url,permalink,timestamp}}",
-		username, limit,
+		"business_discovery.username(%s){id,username,%s{id,caption,media_type,media_url,thumbnail_url,permalink,timestamp}}",
+		username, page,
 	)
 
 	query := url.Values{}
@@ -87,6 +97,8 @@ func (p *Instagram) DiscoverMedia(ctx context.Context, username string, limit in
 		Username: payload.BusinessDiscovery.Username,
 		IGUserID: payload.BusinessDiscovery.ID,
 		Media:    make([]Media, 0, len(payload.BusinessDiscovery.Media.Data)),
+
+		NextCursor: payload.BusinessDiscovery.Media.Paging.Cursors.After,
 	}
 
 	for _, raw := range payload.BusinessDiscovery.Media.Data {

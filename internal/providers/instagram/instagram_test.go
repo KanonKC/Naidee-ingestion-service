@@ -202,3 +202,21 @@ func TestVerifyTokenRejectsAnExpiredToken(t *testing.T) {
 		t.Fatalf("expected a fatal code-190 error, got %v", err)
 	}
 }
+
+func TestDiscoverMediaPageFollowsTheCursor(t *testing.T) {
+	var fields string
+	provider := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fields = r.URL.Query().Get("fields")
+		w.Write([]byte(`{"business_discovery":{"id":"1","username":"bacc","media":{"data":[],"paging":{"cursors":{"after":"CURSOR3"}}}}}`))
+	})
+	result, err := provider.DiscoverMediaPage(context.Background(), "bacc", 50, "CURSOR2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fields, "media.after(CURSOR2).limit(50){") {
+		t.Errorf("fields = %q", fields)
+	}
+	if result.NextCursor != "CURSOR3" {
+		t.Errorf("NextCursor = %q", result.NextCursor)
+	}
+}

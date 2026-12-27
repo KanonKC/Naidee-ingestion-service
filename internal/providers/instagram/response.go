@@ -19,6 +19,8 @@ type DiscoveryResult struct {
 	Username string
 	IGUserID string
 	Media    []Media
+	// NextCursor fetches the next, older page. Empty on the last page.
+	NextCursor string
 }
 
 type Media struct {
@@ -41,7 +43,12 @@ type businessDiscoveryResponse struct {
 		ID       string `json:"id"`
 		Username string `json:"username"`
 		Media    struct {
-			Data []json.RawMessage `json:"data"`
+			Data   []json.RawMessage `json:"data"`
+			Paging struct {
+				Cursors struct {
+					After string `json:"after"`
+				} `json:"cursors"`
+			} `json:"paging"`
 		} `json:"media"`
 	} `json:"business_discovery"`
 	ID string `json:"id"`

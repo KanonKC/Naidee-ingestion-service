@@ -130,6 +130,13 @@ var Keys = []Key{
 		get: func(c *Configurations) string { return strconv.Itoa(c.Transit.VenueBatch) },
 		set: intSetter(func(c *Configurations, n int) { c.Transit.VenueBatch = n })},
 
+	{Name: "SUPABASE_URL", Group: "storage",
+		get: func(c *Configurations) string { return c.Storage.SupabaseURL },
+		set: func(c *Configurations, v string) error { c.Storage.SupabaseURL = v; return nil }},
+	{Name: "SUPABASE_SECRET_KEY", Group: "storage", Secret: true,
+		get: func(c *Configurations) string { return c.Storage.SupabaseSecretKey },
+		set: func(c *Configurations, v string) error { c.Storage.SupabaseSecretKey = v; return nil }},
+
 	{Name: "CRON_SCHEDULE", Group: "schedule",
 		get: func(c *Configurations) string { return c.IngestionCron.Schedule },
 		set: cronSetter(func(c *Configurations, v string) { c.IngestionCron.Schedule = v })},

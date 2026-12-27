@@ -126,6 +126,10 @@ func parse() (*Configurations, error) {
 			StationsPerVenue:       envInt("TRANSIT_STATIONS_PER_VENUE", 3),
 			VenueBatch:             envInt("TRANSIT_VENUE_BATCH", 500),
 		},
+		Storage: StorageConfigurations{
+			SupabaseURL:       os.Getenv("SUPABASE_URL"),
+			SupabaseSecretKey: os.Getenv("SUPABASE_SECRET_KEY"),
+		},
 
 		IngestionCron: IngestionCronConfigurations{
 			Schedule:          envString("CRON_SCHEDULE", "0 */6 * * *"),
@@ -292,6 +296,9 @@ func (c *Configurations) validate() error {
 	}
 	if c.Transit.VenueBatch < 1 {
 		problems = append(problems, "TRANSIT_VENUE_BATCH must be positive")
+	}
+	if c.Storage.SupabaseURL != "" && !strings.HasPrefix(c.Storage.SupabaseURL, "http://") && !strings.HasPrefix(c.Storage.SupabaseURL, "https://") {
+		problems = append(problems, "SUPABASE_URL must start with https:// (or be empty to keep Instagram's own image links)")
 	}
 	if c.FilterCron.Schedule == "" {
 		problems = append(problems, "FILTER_CRON_SCHEDULE is required")

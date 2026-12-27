@@ -186,6 +186,7 @@ func TestEveryKeyRoundTrips(t *testing.T) {
 	base.Filter.JEV = JEVConfigurations{APIKey: "ts-key", BaseURL: "https://api.typesafe.ai", Model: "jev-1.16.0", Threshold: 0.5, Concurrency: 8, RequestTimeout: 30 * time.Second, MaxRetries: 4}
 	base.Alert.GoogleChatWebhookURL = "https://chat.googleapis.com/x"
 	base.Transit.OSRMBaseURL = "http://osrm:5000"
+	base.Storage = StorageConfigurations{SupabaseURL: "https://ref.supabase.co", SupabaseSecretKey: "sb_secret_x"}
 
 	seen := map[string]bool{}
 	for _, key := range Keys {
