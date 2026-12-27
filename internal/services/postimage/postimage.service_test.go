@@ -1,9 +1,13 @@
 package postimage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +20,17 @@ import (
 	"event/ingestion-service/internal/repositories/igrawpost"
 )
 
-const jpeg = "\xff\xd8\xff\xe0 picture"
+// picture is a real image of the given width, as PNG or JPEG.
+func picture(width int, asPNG bool) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, width, width*5/4))
+	var out bytes.Buffer
+	if asPNG {
+		png.Encode(&out, img)
+	} else {
+		jpeg.Encode(&out, img, nil)
+	}
+	return out.Bytes()
+}
 
 type fakeRepo struct {
 	mu      sync.Mutex
@@ -55,9 +69,26 @@ func (f *fakePager) DiscoverMediaPage(_ context.Context, _ string, _ int, after 
 	return f.pages[after], nil
 }
 
-type fakeStorage struct{ err error }
+type fakeStorage struct {
+	mu      sync.Mutex
+	err     error
+	widths  []int
+	deleted []string
+}
 
-func (f *fakeStorage) Upload(_ context.Context, path, _ string, _ []byte) (string, error) {
+func (f *fakeStorage) Delete(_ context.Context, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, path)
+	return nil
+}
+
+func (f *fakeStorage) Upload(_ context.Context, path, _ string, data []byte) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if config, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil {
+		f.widths = append(f.widths, config.Width)
+	}
 	return "https://ours/" + path, f.err
 }
 
@@ -74,7 +105,7 @@ func setup(t *testing.T) *fixture {
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, ".jpg"):
-			fmt.Fprint(w, jpeg)
+			w.Write(picture(1080, false))
 		case strings.HasSuffix(r.URL.Path, ".mp4"):
 			w.Header().Set("Content-Type", "image/jpeg") // a lie the service must see through
 			fmt.Fprint(w, "\x00\x00\x00\x18ftypmp42")
@@ -117,7 +148,7 @@ func TestCopiesTheThumbnailOfAReelNotItsVideo(t *testing.T) {
 		{ID: 4, IgMediaID: "m4", MediaType: "IMAGE", MediaURL: f.link("gone", time.Hour)},
 	}
 	summary := f.run(t)
-	if f.repo.saved[1] != "https://ours/posts/m1.jpg" || f.repo.saved[2] != "https://ours/posts/m2.jpg" || len(f.repo.saved) != 2 {
+	if f.repo.saved[1] != "https://ours/posts/w800/m1.jpg" || f.repo.saved[2] != "https://ours/posts/w800/m2.jpg" || len(f.repo.saved) != 2 {
 		t.Errorf("saved = %v", f.repo.saved)
 	}
 	if !f.repo.checked[3] || !f.repo.checked[4] || summary.Saved != 2 || summary.Failed != 2 {
@@ -191,5 +222,52 @@ func TestDoesNothingWithoutStorageSettings(t *testing.T) {
 	f.run(t)
 	if len(f.repo.saved)+len(f.repo.checked) != 0 {
 		t.Error("touched posts while turned off")
+	}
+}
+
+func TestFullSizeCopiesAreReplacedAndDeleted(t *testing.T) {
+	f := setup(t)
+	old := f.cdn + "/storage/v1/object/public/post-images/posts/m1.jpg"
+	f.repo.posts = []igrawpost.PostImage{{ID: 1, IgMediaID: "m1", MediaType: "IMAGE", MediaURL: f.link("gone", -time.Hour), ImageURL: &old}}
+	f.run(t)
+	if f.repo.saved[1] != "https://ours/posts/w800/m1.jpg" || len(f.storage.widths) != 1 || f.storage.widths[0] != maxWidth {
+		t.Errorf("saved = %v, widths = %v", f.repo.saved, f.storage.widths)
+	}
+	if len(f.storage.deleted) != 1 || f.storage.deleted[0] != "posts/m1.jpg" {
+		t.Errorf("deleted = %v", f.storage.deleted)
+	}
+}
+
+func TestNothingIsDeletedForANewCopy(t *testing.T) {
+	f := setup(t)
+	f.repo.posts = []igrawpost.PostImage{{ID: 1, IgMediaID: "m1", MediaType: "IMAGE", MediaURL: f.link("p.jpg", time.Hour)}}
+	f.run(t)
+	if len(f.storage.deleted) != 0 {
+		t.Errorf("deleted = %v", f.storage.deleted)
+	}
+	if _, ok := fullSizePath("https://ours/posts/w800/m1.jpg"); ok {
+		t.Error("a small copy must never count as full size")
+	}
+}
+
+func TestShrink(t *testing.T) {
+	small := picture(400, false)
+	out, err := shrink(small)
+	if err != nil || len(out) > len(small) {
+		t.Errorf("a small image grew from %d to %d bytes (%v)", len(small), len(out), err)
+	}
+	out, err = shrink(picture(1000, true)) // fully transparent
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _, _ := img.At(10, 10).RGBA(); img.Bounds().Dx() != 800 || img.Bounds().Dy() != 1000 || r < 0xf000 {
+		t.Errorf("got %v, red %x; want 800x1000 on white", img.Bounds(), r)
+	}
+	if _, err := shrink([]byte("\x00\x00\x00\x18ftypmp42")); err == nil {
+		t.Error("a video must be refused")
 	}
 }

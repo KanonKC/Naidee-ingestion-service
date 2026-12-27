@@ -63,6 +63,8 @@ type PostImage struct {
 	MediaURL     *string
 	ThumbnailURL *string
 	PostedAt     time.Time
+	// ImageURL is set when a copy exists but is still full size.
+	ImageURL *string
 	// Unfinished is false once the event is over; those are not worth asking
 	// Instagram about again.
 	Unfinished bool

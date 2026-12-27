@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,11 @@ const (
 	downloadTimeout = 30 * time.Second
 	maxImageBytes   = 15 << 20
 
+	// shrunkFolder holds the images as stored today. Full-size copies from
+	// before shrinking sit directly in fullSizeFolder.
+	fullSizeFolder = "posts/"
+	shrunkFolder   = "posts/w800/"
+
 	// Looking up a fresh link pages back through an account's posts.
 	lookupPageSize = 50
 	lookupMaxPages = 10
@@ -44,6 +50,7 @@ type MediaPager interface {
 }
 
 type Storage interface {
+	Delete(ctx context.Context, path string) error
 	Upload(ctx context.Context, path, contentType string, data []byte) (string, error)
 }
 
@@ -81,6 +88,7 @@ type job struct {
 }
 
 // KeepPending copies the images of event posts that have none in our storage.
+// Copies made before images were shrunk are replaced by a small one as well.
 // Posts whose link still works are copied straight away. For an unfinished
 // event whose link expired, Instagram is asked for a fresh one first.
 //
@@ -105,6 +113,11 @@ func (s *Service) KeepPending(ctx context.Context) (*Summary, error) {
 	for _, post := range posts {
 		if len(jobs)+lookups >= runLimit {
 			break
+		}
+		// Already copied, but at full size: our own copy is the source.
+		if post.ImageURL != nil {
+			jobs = append(jobs, job{post, *post.ImageURL})
+			continue
 		}
 		link := imageLink(post.MediaType, deref(post.ThumbnailURL), deref(post.MediaURL))
 		switch {
@@ -219,7 +232,7 @@ func (s *Service) copyAll(ctx context.Context, logger *logging.TLogger, jobs []j
 			defer wg.Done()
 			defer func() { <-semaphore }()
 
-			data, contentType, err := s.download(ctx, j.link)
+			data, err := s.download(ctx, j.link)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -234,7 +247,7 @@ func (s *Service) copyAll(ctx context.Context, logger *logging.TLogger, jobs []j
 				return
 			}
 
-			imageURL, err := s.storage.Upload(ctx, "posts/"+j.post.IgMediaID+extensions[contentType], contentType, data)
+			imageURL, err := s.storage.Upload(ctx, shrunkFolder+j.post.IgMediaID+".jpg", "image/jpeg", data)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -251,6 +264,13 @@ func (s *Service) copyAll(ctx context.Context, logger *logging.TLogger, jobs []j
 				cancel(err)
 				return
 			}
+			// The first copies were full size. Once the post points at the small
+			// one, the old file is only taking up space.
+			if old, ok := fullSizePath(deref(j.post.ImageURL)); ok {
+				if err := s.storage.Delete(ctx, old); err != nil && ctx.Err() == nil {
+					logger.Warn(logging.Meta{Message: "Could not delete the full-size image", Data: map[string]any{"raw_post_id": j.post.ID, "path": old}, Error: err})
+				}
+			}
 			mu.Lock()
 			summary.Saved++
 			mu.Unlock()
@@ -260,36 +280,28 @@ func (s *Service) copyAll(ctx context.Context, logger *logging.TLogger, jobs []j
 	return context.Cause(ctx)
 }
 
-// extensions lists the image types we store. Anything else, an .mp4 above all,
-// is refused.
-var extensions = map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
-
-func (s *Service) download(ctx context.Context, link string) ([]byte, string, error) {
+// download fetches the picture behind link, shrunk to the size we store.
+func (s *Service) download(ctx context.Context, link string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("build image request: %w", err)
+		return nil, fmt.Errorf("build image request: %w", err)
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("download image: %w", err)
+		return nil, fmt.Errorf("download image: %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("download image: HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("download image: HTTP %d", res.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxImageBytes+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("read image: %w", err)
+		return nil, fmt.Errorf("read image: %w", err)
 	}
 	if len(data) > maxImageBytes {
-		return nil, "", fmt.Errorf("image is larger than %d bytes", maxImageBytes)
+		return nil, fmt.Errorf("image is larger than %d bytes", maxImageBytes)
 	}
-	// Trust the bytes, not the header: the file is served from our own bucket.
-	contentType := http.DetectContentType(data)
-	if extensions[contentType] == "" {
-		return nil, "", fmt.Errorf("not an image we store: %s", contentType)
-	}
-	return data, contentType, nil
+	return shrink(data)
 }
 
 // imageLink picks the picture of a post. A video's media_url is the video file
@@ -302,6 +314,16 @@ func imageLink(mediaType, thumbnailURL, mediaURL string) string {
 		return ""
 	}
 	return mediaURL
+}
+
+// fullSizePath is the bucket path of a full-size copy, if that is what
+// imageURL points at.
+func fullSizePath(imageURL string) (string, bool) {
+	_, file, found := strings.Cut(imageURL, "/"+fullSizeFolder)
+	if !found || file == "" || strings.Contains(file, "/") {
+		return "", false
+	}
+	return fullSizeFolder + file, true
 }
 
 // linkExpired reads the expiry Instagram signs into its links: oe, unix seconds

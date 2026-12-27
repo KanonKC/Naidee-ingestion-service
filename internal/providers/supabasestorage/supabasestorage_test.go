@@ -71,3 +71,14 @@ func TestUploadReportsARejectedKey(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+func TestDelete(t *testing.T) {
+	storage, _ := newStorage(t, "sb_secret_x", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/storage/v1/object/post-images/posts/1.jpg" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+	})
+	if err := storage.Delete(context.Background(), "posts/1.jpg"); err != nil {
+		t.Fatal(err)
+	}
+}
