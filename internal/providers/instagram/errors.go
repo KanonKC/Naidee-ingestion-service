@@ -1,6 +1,9 @@
 package instagram
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // ErrorKind decides what the ingestion flow does next, which is the only reason
 // this classification exists.
@@ -105,6 +108,15 @@ func classify(code, httpStatus int) ErrorKind {
 func IsFatal(err error) bool {
 	apiErr, ok := err.(*APIError)
 	return ok && apiErr.Kind == ErrFatal
+}
+
+// IsTokenRejected reports whether err says the token itself is not usable:
+// expired, invalid, or missing a permission. A rate limit or an outage is not
+// that, and clears without anyone touching the token.
+func IsTokenRejected(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) &&
+		(apiErr.Code == 190 || apiErr.Code == 10 || isPermissionCode(apiErr.Code))
 }
 
 // RemediationHint returns operator-facing guidance for the fatal codes whose fix

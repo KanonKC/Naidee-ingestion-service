@@ -420,7 +420,7 @@ The long-lived IG token lasts 60 days and can be renewed **before** it expires. 
 
 Auto-refresh is a later phase. For now:
 
-- **Startup check** — `GET /me?fields=id` runs at boot. A broken token exits immediately with a clear message.
+- **Startup check** — `GET /me?fields=id` runs at boot. A token Instagram rejects (`190`, `10`, `200`-`299`) exits immediately with a clear message. A rate limit or an outage only logs a warning and the service starts, so the admin API, filter and processing stay up.
 - **Fatal alert** — error code `190` sends a Google Chat notification saying a new OAuth flow is required.
 
 ## Post images

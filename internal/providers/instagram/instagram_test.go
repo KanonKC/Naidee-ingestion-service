@@ -203,6 +203,35 @@ func TestVerifyTokenRejectsAnExpiredToken(t *testing.T) {
 	}
 }
 
+func TestOnlyARejectedTokenCountsAsRejected(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+		want   bool
+	}{
+		"expired token":      {400, `{"error":{"message":"expired","code":190}}`, true},
+		"missing permission": {403, `{"error":{"message":"permission","code":200}}`, true},
+		"app rate limit":     {403, `{"error":{"message":"limit","code":4}}`, false},
+		"user rate limit":    {400, `{"error":{"message":"limit","code":17}}`, false},
+		"outage":             {503, `{"error":{"message":"temporary","code":2}}`, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			provider := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			})
+			err := provider.VerifyToken(context.Background())
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := IsTokenRejected(err); got != tc.want {
+				t.Fatalf("IsTokenRejected = %v, want %v (%v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestDiscoverMediaPageFollowsTheCursor(t *testing.T) {
 	var fields string
 	provider := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
