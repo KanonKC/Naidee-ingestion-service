@@ -16,6 +16,7 @@ import (
 	"event/ingestion-service/internal/config"
 	"event/ingestion-service/internal/libs"
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/providers/instagram"
 	"event/ingestion-service/internal/repositories/appconfig"
 	"event/ingestion-service/internal/repositories/llmcall"
 	"event/ingestion-service/internal/repositories/runlog"
@@ -78,10 +79,15 @@ func main() {
 	}
 
 	// Startup token check: a dead token must fail the boot, not the 3am run.
+	// A rate limit or an outage at Instagram must not: refusing to start would
+	// take the admin API, filter and processing down with it, and every restart
+	// would spend one more call against the same limit.
 	tokenCtx, cancelToken := context.WithTimeout(ctx, 30*time.Second)
 	err = app.IngestionService.VerifyToken(tokenCtx)
 	cancelToken()
-	if err != nil {
+	if err != nil && !instagram.IsTokenRejected(err) {
+		logger.Warn(logging.Meta{Message: "Could not check the Instagram access token, starting anyway", Error: err})
+	} else if err != nil {
 		logger.Error(logging.Meta{
 			Message: "Instagram access token is not usable — refusing to start. Check IG_ACCESS_TOKEN, IG_USER_ID and IG_API_VERSION.",
 			Error:   err,
