@@ -3,7 +3,7 @@ pipeline {
         git "Default"
     }
     agent {
-        label "stargaze-builder"
+        label "aona-builder"
     }
     environment {
         ENV_FILE=credentials("naidee-ingestion-service-prod")

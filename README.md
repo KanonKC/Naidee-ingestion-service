@@ -58,7 +58,7 @@ It only runs through `POST /api/v1/admin/food/trigger`: no cron and no Run all s
 
 ## Deploy
 
-Same flow as Core-Service: Jenkins (`Jenkinsfile`, agent `stargaze-builder`) copies the secret file credential **`naidee-ingestion-service-prod`** to `.env`, makes sure the shared docker network exists, runs `docker compose up -d --build`, then waits for the container's `/health` check to turn healthy. No migration step: Core-Service owns the schema, so deploy Core-Service first.
+Same flow as Core-Service: Jenkins (`Jenkinsfile`, agent `aona-builder`) copies the secret file credential **`naidee-ingestion-service-prod`** to `.env`, makes sure the shared docker network exists, runs `docker compose up -d --build`, then waits for the container's `/health` check to turn healthy. No migration step: Core-Service owns the schema, so deploy Core-Service first.
 
 The credential holds the whole `.env.example`, filled in. The ones that matter most in production:
 
