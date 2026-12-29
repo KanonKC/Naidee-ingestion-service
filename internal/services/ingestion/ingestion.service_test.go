@@ -115,11 +115,10 @@ func (f *fakeIngestionRunRepo) last() ingestionrun.FinishIngestionRun {
 }
 
 type fakeInstagram struct {
-	mu       sync.Mutex
-	results  map[string]*instagram.DiscoveryResult
-	errs     map[string]error
-	calls    map[string]int
-	tokenErr error
+	mu      sync.Mutex
+	results map[string]*instagram.DiscoveryResult
+	errs    map[string]error
+	calls   map[string]int
 }
 
 func (f *fakeInstagram) DiscoverMedia(ctx context.Context, username string, limit int) (*instagram.DiscoveryResult, error) {
@@ -137,8 +136,6 @@ func (f *fakeInstagram) DiscoverMedia(ctx context.Context, username string, limi
 	}
 	return result, nil
 }
-
-func (f *fakeInstagram) VerifyToken(ctx context.Context) error { return f.tokenErr }
 
 func (f *fakeInstagram) callCount(username string) int {
 	f.mu.Lock()
@@ -449,5 +446,3 @@ func (b *blockingInstagram) DiscoverMedia(ctx context.Context, username string, 
 	<-b.release
 	return &instagram.DiscoveryResult{Username: username}, nil
 }
-
-func (b *blockingInstagram) VerifyToken(ctx context.Context) error { return nil }

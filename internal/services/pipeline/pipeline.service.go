@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"event/ingestion-service/internal/logging"
+	"event/ingestion-service/internal/providers/instagram"
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/processing"
@@ -18,10 +19,16 @@ type Scheduler interface {
 	Next() *time.Time
 }
 
+// TokenReporter says whether Instagram can be used right now.
+type TokenReporter interface {
+	TokenStatus() instagram.TokenStatus
+}
+
 type Service struct {
 	ingestionService  *ingestion.Service
 	filterService     *filter.Service
 	processingService *processing.Service
+	token             TokenReporter
 	schedulers        map[string]Scheduler
 	logger            *logging.TLogger
 
@@ -33,12 +40,14 @@ func NewService(
 	ingestionService *ingestion.Service,
 	filterService *filter.Service,
 	processingService *processing.Service,
+	token TokenReporter,
 	schedulers map[string]Scheduler,
 ) *Service {
 	return &Service{
 		ingestionService:  ingestionService,
 		filterService:     filterService,
 		processingService: processingService,
+		token:             token,
 		schedulers:        schedulers,
 		logger:            logging.New(logging.LayerService),
 	}
@@ -111,6 +120,8 @@ type StepStatus struct {
 type Status struct {
 	RunAllInProgress bool                  `json:"run_all_in_progress"`
 	Steps            map[string]StepStatus `json:"steps"`
+	// InstagramToken: the service being up does not mean ingestion can work.
+	InstagramToken instagram.TokenStatus `json:"instagram_token"`
 }
 
 func (s *Service) Status() Status {
@@ -118,5 +129,5 @@ func (s *Service) Status() Status {
 	for step, scheduler := range s.schedulers {
 		steps[step] = StepStatus{NextRun: scheduler.Next()}
 	}
-	return Status{RunAllInProgress: s.runningAll.Load(), Steps: steps}
+	return Status{RunAllInProgress: s.runningAll.Load(), Steps: steps, InstagramToken: s.token.TokenStatus()}
 }
