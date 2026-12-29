@@ -223,6 +223,7 @@ func TestNewKeysApply(t *testing.T) {
 		StoredValue{Key: "NEAR_TRANSIT_WALK_MIN", Value: ptr("12")}, // core-api's own
 		StoredValue{Key: "VENUE_ICON_SIZE_PX", Value: ptr("48")},    // core-api's own
 		StoredValue{Key: "DAY_TRIP_ENABLED", Value: ptr("false")},   // core-api's own
+		StoredValue{Key: "META_APP_SECRET", IsSecret: true, ValueEncrypted: ptr("v1:sealed")},
 	))
 	cfg, err := runtime.Reload(context.Background())
 	if err != nil {
