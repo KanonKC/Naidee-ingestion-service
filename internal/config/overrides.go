@@ -173,7 +173,7 @@ var Keys = []Key{
 
 // foreignKeys are app_configs rows core-api reads for itself. They are not
 // ours to apply, and not a problem to report either.
-var foreignKeys = map[string]bool{"NEAR_TRANSIT_WALK_MIN": true, "VENUE_ICON_SIZE_PX": true, "DAY_TRIP_ENABLED": true, "META_APP_ID": true, "META_APP_SECRET": true}
+var foreignKeys = map[string]bool{"NEAR_TRANSIT_WALK_MIN": true, "VENUE_ICON_SIZE_PX": true, "DAY_TRIP_ENABLED": true, "IG_PROFILE_BATCH_SIZE": true, "META_APP_ID": true, "META_APP_SECRET": true}
 
 // LookupKey finds a catalog entry by name.
 func LookupKey(name string) (Key, bool) {
