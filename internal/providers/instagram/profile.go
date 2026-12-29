@@ -33,14 +33,14 @@ type profileResponse struct {
 func (p *Instagram) DiscoverProfile(ctx context.Context, username string) (*Profile, error) {
 	query := url.Values{}
 	query.Set("fields", fmt.Sprintf("business_discovery.username(%s){id,username,name,profile_picture_url}", username))
-	endpoint := fmt.Sprintf("%s/%s/%s?%s", p.baseURL, p.cfg().Instagram.APIVersion, p.cfg().Instagram.UserID, query.Encode())
+	// One snapshot for the whole call: an admin may replace the token meanwhile.
+	creds := p.cfg().Instagram
+	endpoint := fmt.Sprintf("%s/%s/%s?%s", p.baseURL, creds.APIVersion, creds.UserID, query.Encode())
 
-	body, status, err := p.do(ctx, endpoint)
+	body, err := p.call(ctx, creds, endpoint)
+	p.record(creds, err, false)
 	if err != nil {
 		return nil, err
-	}
-	if apiErr := decodeGraphError(body, status); apiErr != nil {
-		return nil, apiErr
 	}
 
 	var payload profileResponse
