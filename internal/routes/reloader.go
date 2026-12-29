@@ -17,6 +17,9 @@ type scheduleSyncer interface {
 type configReloader struct {
 	runtime *config.Runtime
 	crons   []scheduleSyncer
+	// checkToken looks at the Instagram token in the background, so an admin who
+	// saves a new one sees within seconds whether it works.
+	checkToken func()
 }
 
 func (r *configReloader) Reload(ctx context.Context) error {
@@ -25,6 +28,7 @@ func (r *configReloader) Reload(ctx context.Context) error {
 	if _, err := r.runtime.Reload(ctx); err != nil {
 		return err
 	}
+	r.checkToken()
 	for _, job := range r.crons {
 		changed, err := job.Sync()
 		if err != nil {

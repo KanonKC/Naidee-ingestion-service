@@ -156,7 +156,7 @@ Other deliberate deviations from the spec, each noted where it occurs in the cod
 
 ## Configuration
 
-Everything comes from one environment and is validated at startup — a missing variable is a boot failure with a readable message, never a silent 3am cron failure. See [.env.example](.env.example).
+Everything comes from one environment and is validated at startup — a missing variable is a boot failure with a readable message, never a silent 3am cron failure. The one exception is `IG_ACCESS_TOKEN` (see Token management). See [.env.example](.env.example).
 
 | Env | Example | Notes |
 |---|---|---|
@@ -164,7 +164,7 @@ Everything comes from one environment and is validated at startup — a missing 
 | `PORT` | `8082` | the one HTTP server |
 | `HTTP_BIND_ADDRESS` | `0.0.0.0` | listen address |
 | `ENV` | `local` | `local` logs as text, `dev`/`prod` as JSON |
-| `IG_ACCESS_TOKEN` | `EAAG...` | long-lived token (60 days) |
+| `IG_ACCESS_TOKEN` | `EAAG...` | long-lived token (60 days); without a working one only ingestion stops |
 | `IG_USER_ID` | `1784...` | our own IG Business account |
 | `IG_API_VERSION` | `v25.0` | pinned, never the default |
 | `IG_MEDIA_LIMIT` | `25` | recent posts per account |
@@ -314,7 +314,20 @@ Run status (`running`, `polling`, `completed`, `partial`, `failed`) with post an
 
 ### `GET /api/v1/admin/pipeline/status`
 
-Next cron fire time per step and whether a Run all is in progress.
+Next cron fire time per step, whether a Run all is in progress, and whether Instagram can be used:
+
+```json
+"instagram_token": {
+  "state": "unusable",
+  "reason": "rejected",
+  "code": 190,
+  "message": "Error validating access token: Session has expired",
+  "since": "2026-12-29T03:00:00Z",
+  "checked_at": "2026-12-29T03:15:00Z"
+}
+```
+
+`state` is `ok`, `unusable`, or `unknown` (not checked yet, or Instagram could not answer). `reason` is `missing`, `rejected` or `permission`. `/health` stays `200` with an unusable token, so Docker does not restart the container and a deploy does not fail.
 
 ### `GET /api/v1/admin/config/status` and `POST /api/v1/admin/config/reload`
 
@@ -442,7 +455,8 @@ The long-lived IG token lasts 60 days and can be renewed **before** it expires. 
 
 Auto-refresh is a later phase. For now:
 
-- **Startup check** — `GET /me?fields=id` runs at boot. A token Instagram rejects (`190`, `10`, `200`-`299`) exits immediately with a clear message. A rate limit or an outage only logs a warning and the service starts, so the admin API, filter and processing stay up.
+- **Startup check** — `GET /me?fields=id` runs at boot. It never stops the service: with a missing, expired or rejected token only ingestion is out of action, while the admin API, filter and processing stay up.
+- **Token state**: `GET /api/v1/admin/pipeline/status` reports it as `instagram_token`, and the admin page shows it. Every Instagram call updates it. While it is not `ok` the token is checked again every 15 minutes, and right away when an admin saves a new one. `/me` cannot see missing permissions, so a `permission` problem only clears once a real fetch works: run ingestion after fixing it.
 - **Fatal alert** — error code `190` sends a Google Chat notification saying a new OAuth flow is required.
 
 ## Post images

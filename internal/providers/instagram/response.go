@@ -10,9 +10,6 @@ import (
 type Client interface {
 	// DiscoverMedia pulls the most recent posts of a single IG account.
 	DiscoverMedia(ctx context.Context, username string, limit int) (*DiscoveryResult, error)
-	// VerifyToken checks the configured access token at startup so a broken
-	// token fails the boot instead of silently killing the 3am cron run.
-	VerifyToken(ctx context.Context) error
 }
 
 type DiscoveryResult struct {

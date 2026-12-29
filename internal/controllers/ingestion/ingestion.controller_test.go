@@ -78,8 +78,6 @@ func (s *stubInstagram) DiscoverMedia(ctx context.Context, username string, limi
 	}, nil
 }
 
-func (s *stubInstagram) VerifyToken(ctx context.Context) error { return nil }
-
 type stubNotifier struct{}
 
 func (s *stubNotifier) Notify(ctx context.Context, message string) error { return nil }

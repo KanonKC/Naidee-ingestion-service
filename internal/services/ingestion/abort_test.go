@@ -36,8 +36,6 @@ func (s *selectiveInstagram) DiscoverMedia(ctx context.Context, username string,
 	return nil, ctx.Err()
 }
 
-func (s *selectiveInstagram) VerifyToken(ctx context.Context) error { return nil }
-
 func TestAbortDoesNotPenaliseSourcesThatWereNeverAtFault(t *testing.T) {
 	sources := []igsource.IgSource{
 		source(1, "rate_limited_venue"),
