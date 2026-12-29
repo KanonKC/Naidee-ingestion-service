@@ -21,9 +21,9 @@ const (
 	maxPixels = 40_000_000
 )
 
-// shrink returns the picture as a JPEG at most maxWidth wide. Storage and
+// shrink returns the picture as a JPEG at most widest pixels wide. Storage and
 // traffic are both limited, and Instagram's originals average 0.6 MB.
-func shrink(data []byte) ([]byte, error) {
+func shrink(data []byte, widest int) ([]byte, error) {
 	header, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("not an image we store: %w", err)
@@ -37,9 +37,9 @@ func shrink(data []byte) ([]byte, error) {
 	}
 
 	width, height := header.Width, header.Height
-	if width > maxWidth {
-		height = max(1, height*maxWidth/width)
-		width = maxWidth
+	if width > widest {
+		height = max(1, height*widest/width)
+		width = widest
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	// JPEG has no transparency; without this a see-through PNG turns black.

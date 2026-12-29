@@ -132,6 +132,7 @@ internal/services/filter/              the filter orchestrator: batch, poll, wri
 internal/services/processing/          the processing orchestrator: batch, poll, apply, venues, then transit tagging
 internal/services/transit/             station refresh + walking recalculation + venue-to-station matching
 internal/services/food/                the food map job: fetch, batch, shops, pins, stations
+internal/services/igprofile/           look up one account's name and picture, for adding a source
 internal/services/system/              health check
 internal/controllers/middleware.go     AuthenticateAdmin — one x-api-key check for every admin route
 internal/controllers/system/           GET /health
@@ -141,6 +142,7 @@ internal/controllers/processing/       POST /api/v1/admin/processing/trigger, GE
 internal/controllers/transit/          POST /api/v1/admin/transit/trigger, GET /api/v1/admin/transit/runs/{id}
 internal/controllers/walking/          POST /api/v1/admin/walking/trigger, GET /api/v1/admin/walking/runs/{id}
 internal/controllers/food/             POST /api/v1/admin/food/trigger, GET /api/v1/admin/food/runs/{id}
+internal/controllers/igprofile/        POST /api/v1/admin/instagram/profile
 internal/cron/cron.go                  IngestionCron + FilterCron + ProcessingCron — three independent schedules, one process (Asia/Bangkok)
 internal/routes/routes.go              Build() — dependency wiring for the whole service, mirrors routes.ts
 ```
@@ -311,6 +313,16 @@ Starts the food job. `limit` is how many of the newest posts to read per source 
 ### `GET /api/v1/admin/food/runs/{id}`
 
 Run status (`running`, `polling`, `completed`, `partial`, `failed`) with post and place counters, read straight from `food_runs`. `partial` means Instagram stopped answering partway: what was fetched is processed, and the next run gets the rest.
+
+### `POST /api/v1/admin/instagram/profile?username=<name>`
+
+Looks one account up on Instagram and copies its profile picture to our storage, for the admin page that adds sources. Writes nothing to the database; core-api does.
+
+```json
+{ "username": "bacc_bangkok", "name": "Bangkok Art and Culture Centre", "profile_image_url": "https://.../post-images/avatars/1784-3f2a9c0d1e4b.jpg" }
+```
+
+`name` is null when the account has none. `profile_image_url` is null when the picture could not be copied, or Supabase Storage is not set up. Failures carry a `code`: `422 ig_account_not_found` (no such account, or not a Business or Creator one: Instagram does not say which), `503 ig_token_rejected`, `503 ig_rate_limited`, `503 ig_unavailable`.
 
 ### `GET /api/v1/admin/pipeline/status`
 

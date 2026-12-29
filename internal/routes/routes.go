@@ -9,6 +9,7 @@ import (
 	"event/ingestion-service/internal/config"
 	filtercontroller "event/ingestion-service/internal/controllers/filter"
 	foodcontroller "event/ingestion-service/internal/controllers/food"
+	igprofilecontroller "event/ingestion-service/internal/controllers/igprofile"
 	ingestioncontroller "event/ingestion-service/internal/controllers/ingestion"
 	pipelinecontroller "event/ingestion-service/internal/controllers/pipeline"
 	processingcontroller "event/ingestion-service/internal/controllers/processing"
@@ -41,6 +42,7 @@ import (
 	"event/ingestion-service/internal/repositories/walkingrun"
 	"event/ingestion-service/internal/services/filter"
 	"event/ingestion-service/internal/services/food"
+	"event/ingestion-service/internal/services/igprofile"
 	"event/ingestion-service/internal/services/ingestion"
 	"event/ingestion-service/internal/services/pipeline"
 	"event/ingestion-service/internal/services/postimage"
@@ -173,6 +175,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	transitCtrl := transitcontroller.NewController(ctx, cfg, transitService)
 	walkingCtrl := walkingcontroller.NewController(ctx, cfg, recalculator)
 	foodCtrl := foodcontroller.NewController(ctx, cfg, foodService)
+	igProfileCtrl := igprofilecontroller.NewController(cfg, igprofile.NewService(instagramProvider, imageKeeper))
 	pipelineCtrl := pipelinecontroller.NewController(ctx, cfg, pipelineService, reloader)
 
 	// Routes — this service is write-side only. /health is for container
@@ -194,6 +197,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		mux.HandleFunc("GET /api/v1/admin/walking/runs/{id}", walkingCtrl.GetRun)
 		mux.HandleFunc("POST /api/v1/admin/food/trigger", foodCtrl.TriggerRun)
 		mux.HandleFunc("GET /api/v1/admin/food/runs/{id}", foodCtrl.GetRun)
+		mux.HandleFunc("POST /api/v1/admin/instagram/profile", igProfileCtrl.Fetch)
 		mux.HandleFunc("POST /api/v1/admin/pipeline/run-all", pipelineCtrl.RunAll)
 		mux.HandleFunc("GET /api/v1/admin/pipeline/status", pipelineCtrl.Status)
 		mux.HandleFunc("GET /api/v1/admin/config/status", pipelineCtrl.ConfigStatus)
@@ -212,6 +216,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 			"GET /api/v1/admin/walking/runs/{id}",
 			"POST /api/v1/admin/food/trigger",
 			"GET /api/v1/admin/food/runs/{id}",
+			"POST /api/v1/admin/instagram/profile",
 			"POST /api/v1/admin/pipeline/run-all",
 			"GET /api/v1/admin/pipeline/status",
 			"GET /api/v1/admin/config/status",

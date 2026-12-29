@@ -237,7 +237,7 @@ func (s *Service) copyAll(ctx context.Context, logger *logging.TLogger, jobs []j
 			defer wg.Done()
 			defer func() { <-semaphore }()
 
-			data, err := s.download(ctx, j.link)
+			data, err := s.download(ctx, j.link, maxWidth)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -285,8 +285,8 @@ func (s *Service) copyAll(ctx context.Context, logger *logging.TLogger, jobs []j
 	return context.Cause(ctx)
 }
 
-// download fetches the picture behind link, shrunk to the size we store.
-func (s *Service) download(ctx context.Context, link string) ([]byte, error) {
+// download fetches the picture behind link, shrunk to at most widest pixels wide.
+func (s *Service) download(ctx context.Context, link string, widest int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build image request: %w", err)
@@ -306,7 +306,7 @@ func (s *Service) download(ctx context.Context, link string) ([]byte, error) {
 	if len(data) > maxImageBytes {
 		return nil, fmt.Errorf("image is larger than %d bytes", maxImageBytes)
 	}
-	return shrink(data)
+	return shrink(data, widest)
 }
 
 // imageLink picks the picture of a post. A video's media_url is the video file
