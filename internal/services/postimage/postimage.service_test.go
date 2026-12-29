@@ -252,11 +252,11 @@ func TestNothingIsDeletedForANewCopy(t *testing.T) {
 
 func TestShrink(t *testing.T) {
 	small := picture(400, false)
-	out, err := shrink(small)
+	out, err := shrink(small, maxWidth)
 	if err != nil || len(out) > len(small) {
 		t.Errorf("a small image grew from %d to %d bytes (%v)", len(small), len(out), err)
 	}
-	out, err = shrink(picture(1000, true)) // fully transparent
+	out, err = shrink(picture(1000, true), maxWidth) // fully transparent
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestShrink(t *testing.T) {
 	if r, _, _, _ := img.At(10, 10).RGBA(); img.Bounds().Dx() != 800 || img.Bounds().Dy() != 1000 || r < 0xf000 {
 		t.Errorf("got %v, red %x; want 800x1000 on white", img.Bounds(), r)
 	}
-	if _, err := shrink([]byte("\x00\x00\x00\x18ftypmp42")); err == nil {
+	if _, err := shrink([]byte("\x00\x00\x00\x18ftypmp42"), maxWidth); err == nil {
 		t.Error("a video must be refused")
 	}
 }
