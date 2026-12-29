@@ -54,20 +54,6 @@ func NewService(
 	}
 }
 
-// VerifyToken proves the access token works. Called at startup so a dead token
-// fails the boot loudly instead of killing the cron run at 3am.
-func (s *Service) VerifyToken(ctx context.Context) error {
-	logger := s.logger.SetContext("service.ingestion.verifyToken")
-
-	if err := s.instagramProvider.VerifyToken(ctx); err != nil {
-		logger.Error(logging.Meta{Message: "Instagram access token verification failed", Error: err})
-		return err
-	}
-
-	logger.Info(logging.Meta{Message: "Instagram access token verified"})
-	return nil
-}
-
 // ErrInvalidPostLimit is returned when the caller-supplied post_limit override
 // is not a positive integer.
 var ErrInvalidPostLimit = stderrors.New("post_limit must be a positive integer")

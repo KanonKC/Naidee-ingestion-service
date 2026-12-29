@@ -70,6 +70,7 @@ type App struct {
 	FoodService       *food.Service
 	PipelineRunRepo   *pipelinerun.Repository
 	LLMCallRepo       *llmcall.Repository
+	Instagram         *instagram.Instagram
 	Reloader          *configReloader
 }
 
@@ -157,12 +158,14 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 	ingestionCron := cron.New(cfg, ingestionService)
 	filterCron := cron.NewFilter(cfg, filterService)
 	processingCron := cron.NewProcessing(cfg, processingService)
-	pipelineService := pipeline.NewService(ingestionService, filterService, processingService, map[string]pipeline.Scheduler{
+	pipelineService := pipeline.NewService(ingestionService, filterService, processingService, instagramProvider, map[string]pipeline.Scheduler{
 		"ingestion":  ingestionCron,
 		"filter":     filterCron,
 		"processing": processingCron,
 	})
-	reloader := &configReloader{runtime: runtime, crons: []scheduleSyncer{ingestionCron, filterCron, processingCron}}
+	reloader := &configReloader{runtime: runtime, crons: []scheduleSyncer{ingestionCron, filterCron, processingCron}, checkToken: func() {
+		go instagramProvider.CheckTokenIfDue(ctx)
+	}}
 
 	// Controller Layer
 	systemCtrl := systemcontroller.NewController(systemSvc)
@@ -248,6 +251,7 @@ func Build(ctx context.Context, runtime *config.Runtime, db *pgxpool.Pool) *App 
 		FoodService:       foodService,
 		PipelineRunRepo:   pipelineRunRepository,
 		LLMCallRepo:       llmCallRepository,
+		Instagram:         instagramProvider,
 		Reloader:          reloader,
 	}
 }

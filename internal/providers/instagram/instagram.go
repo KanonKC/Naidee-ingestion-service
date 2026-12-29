@@ -30,6 +30,7 @@ type Instagram struct {
 	logger *logging.TLogger
 	// baseURL is the Graph API root. Overridden only by tests.
 	baseURL string
+	health  tokenHealth
 }
 
 var _ Client = (*Instagram)(nil)
@@ -66,16 +67,15 @@ func (p *Instagram) DiscoverMediaPage(ctx context.Context, username string, limi
 	query := url.Values{}
 	query.Set("fields", fields)
 
-	endpoint := fmt.Sprintf("%s/%s/%s?%s", p.baseURL, p.cfg().Instagram.APIVersion, p.cfg().Instagram.UserID, query.Encode())
+	// One snapshot for the whole call: an admin may replace the token meanwhile.
+	creds := p.cfg().Instagram
+	endpoint := fmt.Sprintf("%s/%s/%s?%s", p.baseURL, creds.APIVersion, creds.UserID, query.Encode())
 
-	body, status, err := p.do(ctx, endpoint)
+	body, err := p.call(ctx, creds, endpoint)
+	p.record(creds, err, false)
 	if err != nil {
 		logger.Warn(logging.Meta{Message: "Business Discovery request failed", Data: map[string]any{"username": username}, Error: err})
 		return nil, err
-	}
-
-	if apiErr := decodeGraphError(body, status); apiErr != nil {
-		return nil, apiErr
 	}
 
 	var payload businessDiscoveryResponse
@@ -135,15 +135,18 @@ func (p *Instagram) DiscoverMediaPage(ctx context.Context, username string, limi
 }
 
 // VerifyToken hits /me?fields=id purely to prove the configured token works.
+// The outcome shows up in TokenStatus.
 func (p *Instagram) VerifyToken(ctx context.Context) error {
-	endpoint := fmt.Sprintf("%s/%s/me?fields=id", p.baseURL, p.cfg().Instagram.APIVersion)
+	creds := p.cfg().Instagram
+	err := p.verify(ctx, creds)
+	p.record(creds, err, true)
+	return err
+}
 
-	body, status, err := p.do(ctx, endpoint)
+func (p *Instagram) verify(ctx context.Context, creds config.InstagramConfigurations) error {
+	body, err := p.call(ctx, creds, fmt.Sprintf("%s/%s/me?fields=id", p.baseURL, creds.APIVersion))
 	if err != nil {
 		return err
-	}
-	if apiErr := decodeGraphError(body, status); apiErr != nil {
-		return apiErr
 	}
 
 	var payload meResponse
@@ -156,15 +159,31 @@ func (p *Instagram) VerifyToken(ctx context.Context) error {
 	return nil
 }
 
+// call issues the request and turns every kind of failure into an error.
+func (p *Instagram) call(ctx context.Context, creds config.InstagramConfigurations, endpoint string) ([]byte, error) {
+	if creds.AccessToken == "" {
+		return nil, &APIError{Kind: ErrFatal, Code: 190, Message: "IG_ACCESS_TOKEN is not set"}
+	}
+	body, status, err := p.do(ctx, creds.AccessToken, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if apiErr := decodeGraphError(body, status); apiErr != nil {
+		apiErr.Message = withoutToken(apiErr.Message, creds.AccessToken)
+		return nil, apiErr
+	}
+	return body, nil
+}
+
 // do issues the request and returns the raw body plus HTTP status. The token
 // travels in the Authorization header rather than the query string so it never
 // lands in access logs or proxy caches.
-func (p *Instagram) do(ctx context.Context, endpoint string) ([]byte, int, error) {
+func (p *Instagram) do(ctx context.Context, token, endpoint string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, 0, &APIError{Kind: ErrPermanent, Message: fmt.Sprintf("build request: %v", err), Err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+p.cfg().Instagram.AccessToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 
 	res, err := p.client.Do(req)

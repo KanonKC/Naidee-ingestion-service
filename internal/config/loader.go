@@ -185,9 +185,8 @@ func (c *Configurations) validate() error {
 		problems = append(problems, "LLM_LOG_RETENTION_DAYS must be >= 0 (0 keeps everything)")
 	}
 
-	if c.Instagram.AccessToken == "" {
-		problems = append(problems, "IG_ACCESS_TOKEN is required")
-	}
+	// IG_ACCESS_TOKEN is not required: without a usable token only ingestion is
+	// out of action, and the admin page says so (instagram.TokenStatus).
 	if c.Instagram.UserID == "" {
 		problems = append(problems, "IG_USER_ID is required")
 	}
