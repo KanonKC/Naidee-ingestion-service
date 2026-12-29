@@ -552,6 +552,8 @@ Note one deliberate deviation from the spec's SQL: the spec keys `auto_published
 
 Captions get edited after posting — a corrected date, an added signup link. Ingestion stores a `caption_hash` alongside each post and clears both `processed_at` and `is_event` when it changes, which sends the post back through filter and then processing: an edited caption invalidates the gate's verdict as much as the extraction. `UNIQUE (raw_post_id)` on `events` makes that an UPDATE of the existing row rather than a duplicate.
 
+Fields an admin has corrected (`events.edited_fields`, written by Core-Service) keep the admin's value: the rest of the row is refreshed around them.
+
 Whether an edited caption *should* also reset an admin's approve/reject decision is an open question, deliberately left for a later phase.
 
 **On first deploy:** every existing `ig_raw_posts` row has `caption_hash = NULL`, so the next ingestion run writes a hash and clears `processed_at`. Since nothing has been processed yet in Phase 1, this is a no-op in practice — but it is worth knowing if you deploy this against a database that already has processed rows.
